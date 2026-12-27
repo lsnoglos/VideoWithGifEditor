@@ -467,6 +467,27 @@
                         android:layout_marginVertical="4dp"
                         android:background="@color/outline" />
 
+                <LinearLayout
+                    android:id="@+id/btnTheme"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingVertical="12dp">
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:text="Apariencia" android:textColor="@color/textColor" android:textSize="15sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                            android:text="Cambiar entre claro y oscuro" android:textColor="@color/iconSecondary" android:textSize="12sp" />
+                    </LinearLayout>
+                    <TextView android:id="@+id/tvCurrentTheme" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:textColor="@color/colorPrimary" android:textSize="13sp" />
+                </LinearLayout>
+
                     <!-- Haptic Feedback Toggle -->
                     <LinearLayout
                         android:id="@+id/btnToggleHapticFeedback"

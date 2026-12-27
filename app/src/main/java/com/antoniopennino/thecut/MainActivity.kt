@@ -262,15 +262,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         // No se requiere cuenta: los proyectos se usan localmente.
-        binding.btnAboutGitHub.setBounceClickListener {
+        binding.btnAboutGitHub?.setBounceClickListener {
             openUrl("https://github.com/lsnoglos/VideoWithGifEditor")
         }
-        binding.btnAboutDiscord.visibility = View.GONE
+        binding.btnAboutDiscord?.visibility = View.GONE
         binding.btnCheckForUpdates.visibility = View.GONE
-        binding.btnStarGithub.visibility = View.GONE
+        binding.btnStarGithub.visibility = if (binding.btnAboutGitHub == null) View.VISIBLE else View.GONE
         binding.btnReportBug.visibility = View.GONE
-        binding.tvCurrentTheme.text = if (prefs.getBoolean("noel_dark_theme", false)) "Oscuro" else "Claro"
-        binding.btnTheme.setBounceClickListener {
+        binding.tvCurrentTheme?.text = if (prefs.getBoolean("noel_dark_theme", false)) "Oscuro" else "Claro"
+        binding.btnTheme?.setBounceClickListener {
             val dark = !prefs.getBoolean("noel_dark_theme", false)
             prefs.edit().putBoolean("noel_dark_theme", dark).apply()
             AppCompatDelegate.setDefaultNightMode(
