@@ -1,0 +1,64 @@
+name: Integrar Android y compilar APK
+on:
+  push:
+    branches: ["android/noel-video-editor"]
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  importar-y-compilar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Obtener la rama de integración
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Preservar identidad y workflow
+        run: |
+          mkdir -p /tmp/noel-identity
+          cp android-branding/apply.py android-branding/noel_launcher.xml /tmp/noel-identity/
+          cp android-branding/android-main.yml /tmp/noel-identity/
+          cp android-branding/README-ANDROID.md /tmp/noel-identity/
+          git checkout -B noel-integracion origin/main
+      - name: Incorporar código Android a main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none --no-checkout https://github.com/AntonioPennino/TheCut.git /tmp/noel-upstream
+          git -C /tmp/noel-upstream checkout d99e4b7a6b0240552c802eb68085474de02be332
+          git -C /tmp/noel-upstream submodule update --init --recursive --depth 1
+          mkdir -p web android-branding .github/workflows
+          cp index.html web/index.html
+          cp README.md web/README.md
+          cp /tmp/noel-identity/apply.py /tmp/noel-identity/noel_launcher.xml android-branding/
+          git -C /tmp/noel-upstream archive HEAD | tar -x --exclude='.github' --exclude='.github/*' --exclude='.gitmodules' --exclude='README.md' -C .
+          mkdir -p app/src/main/cpp/whisper.cpp
+          git -C /tmp/noel-upstream/app/src/main/cpp/whisper.cpp archive HEAD | tar -x -C app/src/main/cpp/whisper.cpp
+          cp /tmp/noel-identity/android-main.yml .github/workflows/android-apk.yml
+          cp /tmp/noel-identity/README-ANDROID.md README.md
+          python3 android-branding/apply.py
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git add -f app/src/main/cpp/whisper.cpp
+          git diff --cached --quiet && { echo 'No hay cambios para integrar'; exit 1; }
+          git commit -m 'Integrar Noel Video Editor Android en main'
+          git push origin HEAD:refs/heads/main
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compilar APK de prueba
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+      - name: Guardar APK para descargar
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noel-Video-Editor-APK
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

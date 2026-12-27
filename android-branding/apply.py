@@ -3,9 +3,13 @@
 from pathlib import Path
 import re
 
-root = Path("android")
+root = Path(".")
 gradle = root / "app/build.gradle"
 manifest = root / "app/src/main/AndroidManifest.xml"
+properties = root / "gradle.properties"
+if not properties.is_file():
+    raise SystemExit("No se encontró gradle.properties.")
+properties.write_text("\n".join(line for line in properties.read_text(encoding="utf-8").splitlines() if not line.strip().startswith("org.gradle.java.home=")) + "\n", encoding="utf-8")
 for p in (gradle, manifest):
     if not p.is_file():
         raise SystemExit(f"No se encontró {p}; revisa los submódulos.")
