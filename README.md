@@ -1,23 +1,22 @@
 # Video con GIF
 
-Editor de GIF, imágenes y audio que funciona en el navegador.
+Editor en el navegador para GIF, imágenes y videos, con pistas de audio y textos.
 
 ## Uso
 
-1. Abre `index.html` en un navegador moderno con conexión a Internet. La librería de lectura de GIF se carga desde jsDelivr.
-2. Agrega GIF, PNG o JPG, y hasta tres audios. Los archivos permanecen en el dispositivo.
-3. Selecciona y arrastra los fragmentos; usa los extremos para cambiar su duración. El marcador en la regla permite dividir el clip seleccionado.
-4. Para insertar imágenes entre dos fragmentos, selecciona el fragmento anterior y pulsa + en el archivo de la biblioteca.
-5. Guarda el proyecto en JSON y conserva los medios originales: se solicitarán al volver a abrirlo.
-6. Exporta a WebM; la grabación se realiza en tiempo real y la pestaña debe permanecer abierta y activa.
+1. Abre `index.html` en un navegador moderno con Internet. El lector de GIF se carga desde jsDelivr.
+2. Elige la proporción del lienzo: 9:16, 16:9, 1:1, 4:3 o 3:4. Selecciona un color de fondo o importa una imagen y elígela como fondo.
+3. Importa GIF, PNG, JPG, WebP o videos MP4/WebM y hasta tres pistas de audio adicionales. El navegador procesa los archivos en el dispositivo.
+4. Arrastra los clips y sus bordes para moverlos o recortarlos; usa el marcador y Dividir para cortarlos. Selecciona un fragmento y usa los ajustes para cambiar tamaño, posición, encuadre o velocidad.
+5. Para insertar un elemento entre otros dos, selecciona el anterior y pulsa + en el archivo de la biblioteca. También puedes moverlo en la línea de tiempo.
+6. Guarda el proyecto en JSON y conserva todos los medios originales, que se solicitarán al abrirlo.
+7. En Exportar elige MP4 o WebM y ajusta resolución, fotogramas y calidad. Los valores predeterminados son 720p, 30 fps y calidad equilibrada.
 
 ## Limitaciones
 
-- Se recomienda Chrome actualizado en una computadora. No se ha validado en todos los teléfonos o navegadores.
-- Los GIF se decodifican en memoria; archivos largos o numerosos pueden requerir bastante memoria.
-- No se genera MP4. La disponibilidad de MediaRecorder depende del navegador.
-- La exportación depende de que el navegador mantenga activa la pestaña. No cierres ni bloquees la pantalla durante la grabación.
-- Arrastrar fragmentos puede producir superposiciones en la pista visual; se muestra el último clip añadido que cubre ese instante.
-- Los datos del proyecto no incluyen los archivos originales. Conserva los originales con sus nombres y tamaños.
-
-Para publicarlo mediante GitHub Pages, en la configuración del repositorio selecciona Pages → Deploy from a branch → main / root.
+- La exportación MP4 depende del soporte nativo de MediaRecorder del navegador y se deshabilita si no está disponible. No incluye conversión alternativa a MP4. WebM también depende del navegador.
+- Importar un MP4 requiere que el navegador pueda decodificar sus códecs; no todos los MP4 son compatibles. La salida incluye su sonido durante la reproducción cuando el navegador lo permite.
+- Las pruebas automáticas básicas no sustituyen una prueba completa de reproducción y exportación en el navegador del usuario.
+- La exportación se realiza en tiempo real; deja la pestaña abierta y activa. Archivos grandes y GIF largos pueden requerir bastante memoria.
+- Los fragmentos visuales superpuestos muestran el último añadido. El proyecto JSON no incluye los medios originales.
+- Para publicar con GitHub Pages, selecciona Settings → Pages → Deploy from a branch → main / root.
