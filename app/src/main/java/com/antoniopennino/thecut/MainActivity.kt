@@ -261,10 +261,21 @@ class MainActivity : AppCompatActivity() {
             openUrl("https://github.com/sponsors/tharunbirla")
         }
 
-        // Onboarding / Welcome Dialog
-        val isFirstLaunch = prefs.getBoolean("first_launch_v1", true)
-        if (isFirstLaunch) {
-            showOnboardingDialog(prefs)
+        // No se requiere cuenta: los proyectos se usan localmente.
+        binding.btnAboutGitHub.setBounceClickListener {
+            openUrl("https://github.com/lsnoglos/VideoWithGifEditor")
+        }
+        binding.btnAboutDiscord.visibility = View.GONE
+        binding.btnCheckForUpdates.visibility = View.GONE
+        binding.btnStarGithub.visibility = View.GONE
+        binding.btnReportBug.visibility = View.GONE
+        binding.tvCurrentTheme.text = if (prefs.getBoolean("noel_dark_theme", false)) "Oscuro" else "Claro"
+        binding.btnTheme.setBounceClickListener {
+            val dark = !prefs.getBoolean("noel_dark_theme", false)
+            prefs.edit().putBoolean("noel_dark_theme", dark).apply()
+            AppCompatDelegate.setDefaultNightMode(
+                if (dark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+            )
         }
 
         val savedTab = savedInstanceState?.getInt("CURRENT_TAB_INDEX", 0) ?: 0
@@ -420,19 +431,19 @@ class MainActivity : AppCompatActivity() {
     private fun updateHapticFeedbackUI() {
         val prefs = getSharedPreferences("thecut_prefs", MODE_PRIVATE)
         val isEnabled = prefs.getBoolean("haptic_feedback", true)
-        binding.tvCurrentHapticFeedback.text = if (isEnabled) "Attivo" else "Disattivo"
+        binding.tvCurrentHapticFeedback.text = if (isEnabled) "Activado" else "Desactivado"
     }
 
     private fun updateFullscreenEditorUI() {
         val prefs = getSharedPreferences("thecut_prefs", MODE_PRIVATE)
         val isFullscreen = prefs.getBoolean("fullscreen_editor", true)
-        binding.tvCurrentFullscreenEditor.text = if (isFullscreen) "Attivo" else "Disattivo"
+        binding.tvCurrentFullscreenEditor.text = if (isFullscreen) "Activado" else "Desactivado"
     }
 
     private fun updateEncoderUI() {
         val prefs = getSharedPreferences("thecut_prefs", MODE_PRIVATE)
         val defaultEncoder = prefs.getString("default_encoder", "hardware") ?: "hardware"
-        binding.tvCurrentDefaultEncoder.text = if (defaultEncoder == "software") "CPU (Soft)" else "GPU (Hard)"
+        binding.tvCurrentDefaultEncoder.text = if (defaultEncoder == "software") "CPU (software)" else "Hardware"
     }
 
     private fun showEncoderDialog() {

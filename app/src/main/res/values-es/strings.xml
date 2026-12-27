@@ -14,7 +14,7 @@
     <string name="str_low_quality_fastest">Baja calidad (Más rápido)</string>
     <string name="str_smallest_file_size_fastest_exp">Menor tamaño de archivo, exportación más rápida</string>
     <string name="str_export_location">Ubicación de exportación</string>
-    <string name="str_downloads_librecuts">Downloads/LibreCuts</string>
+    <string name="str_downloads_librecuts">Downloads/NoelVideoEditor</string>
     <string name="str_preview">VISTA PREVIA</string>
     <string name="str_timeline_empty">La línea de tiempo está vacía</string>
     <string name="str_import_video">Importar video</string>
@@ -39,4 +39,26 @@
     <string name="str_please_don_t_close_the_app">No cierres la aplicación</string>
     <string name="str_0">0%</string>
     <string name="str_color_filters">Filtros de color</string>
+    <string name="str_new_project">NUEVO PROYECTO</string>
+    <string name="str_app_language">Idioma</string>
+    <string name="str_change_the_language_of_the_app">Elegí el idioma de la aplicación</string>
+    <string name="str_haptic_feedback">Vibración al editar</string>
+    <string name="str_haptic_feedback_desc">Vibra al ajustar clips y tocar controles</string>
+    <string name="str_fullscreen_editor">Editor a pantalla completa</string>
+    <string name="str_fullscreen_editor_desc">Oculta las barras del sistema al editar</string>
+    <string name="str_default_encoder">Codificador de video</string>
+    <string name="str_encoder_hardware">Aceleración por hardware</string>
+    <string name="str_encoder_hardware_desc">Exporta usando el hardware del dispositivo</string>
+    <string name="str_video_export_folder">Carpeta para videos</string>
+    <string name="str_audio_export_folder">Carpeta para audios</string>
+    <string name="str_snapshot_export_folder">Carpeta para capturas</string>
+    <string name="str_settings">Ajustes</string>
+    <string name="str_general">General</string>
+    <string name="str_support_and_feedback">ACERCA DE LA APLICACIÓN</string>
+    <string name="str_open_source_licenses">Licencias de código abierto</string>
+    <string name="str_star_on_github">Ver repositorio</string>
+    <string name="str_draw">Dibujar</string>
+    <string name="str_default_movies_librecuts">Predeterminada (Movies/NoelVideoEditor)</string>
+    <string name="str_default_music_librecuts">Predeterminada (Music/NoelVideoEditor)</string>
+    <string name="str_default_pictures_librecuts">Predeterminada (Pictures/NoelVideoEditor)</string>
 </resources>

@@ -24,7 +24,7 @@ data class SavedProjectItem(
 object ProjectStorageManager {
 
     private const val TAG = "ProjectStorageManager"
-    private const val PROJECTS_DIR_NAME = "TheCut/Projects"
+    private const val PROJECTS_DIR_NAME = "NoelVideoEditor/Projects"
 
     fun getProjectsDirectory(context: Context): File {
         val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
@@ -37,7 +37,7 @@ object ProjectStorageManager {
 
     fun getPublicProjectsDirectory(): File {
         val moviesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
-        val dir = File(moviesDir, "TheCut/Projects")
+        val dir = File(moviesDir, "NoelVideoEditor/Projects")
         if (!dir.exists()) {
             dir.mkdirs()
         }
@@ -54,7 +54,7 @@ object ProjectStorageManager {
             val baseName = customName?.takeIf { it.isNotBlank() }
                 ?: (project.sourceName.substringBeforeLast(".").ifBlank { "Progetto" })
             val sanitizedName = baseName.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-            val fileName = "${sanitizedName}.cutproj"
+            val fileName = "${sanitizedName}.nglv"
 
             // Save to app internal projects dir
             val targetDir = getProjectsDirectory(context)
@@ -90,13 +90,14 @@ object ProjectStorageManager {
 
         val directoriesToScan = listOf(
             getProjectsDirectory(context),
-            getPublicProjectsDirectory()
+            getPublicProjectsDirectory(),
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "TheCut/Projects")
         )
 
         for (dir in directoriesToScan) {
             if (!dir.exists() || !dir.isDirectory) continue
             val files = dir.listFiles { file ->
-                file.isFile && (file.name.endsWith(".cutproj", ignoreCase = true) || file.name.endsWith(".lcprj", ignoreCase = true))
+                file.isFile && (file.name.endsWith(".nglv", ignoreCase = true) || file.name.endsWith(".cutproj", ignoreCase = true) || file.name.endsWith(".lcprj", ignoreCase = true))
             } ?: continue
 
             for (f in files) {

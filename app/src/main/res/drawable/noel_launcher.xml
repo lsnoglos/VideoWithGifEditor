@@ -9,4 +9,6 @@
     <path android:fillColor="#FFC670" android:pathData="M51,78 L78,51 L86,59 L59,86 Z"/>
     <path android:fillColor="#FFFFFF" android:pathData="M80,49 L85,44 Q88,42 91,45 Q94,48 91,51 L86,57 Z"/>
     <path android:fillColor="#FF875C" android:pathData="M49,80 Q47,84 44,88 Q51,90 57,86 L59,84 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M73,87 L73,98 L76,98 L76,92 L81,98 L84,98 L84,87 L81,87 L81,93 L76,87 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M87,87 L87,98 L96,98 L96,95 L90,95 L90,87 Z"/>
 </vector>

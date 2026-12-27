@@ -123,7 +123,7 @@ class SnapshotDelegate(
     }
 
     private fun saveBitmapToGallery(bitmap: Bitmap) {
-        val filename = "TheCut_Frame_${System.currentTimeMillis()}.png"
+        val filename = "Noel_Frame_${System.currentTimeMillis()}.png"
         var fos: OutputStream? = null
         var imageUri: Uri? = null
         try {
@@ -155,13 +155,13 @@ class SnapshotDelegate(
                     val contentValues = ContentValues().apply {
                         put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
                         put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TheCut")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/NoelVideoEditor")
                     }
                     imageUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
                     fos = imageUri?.let { resolver.openOutputStream(it) }
                 } else {
                     val imagesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                    val directory = File(imagesDir, "TheCut")
+                    val directory = File(imagesDir, "NoelVideoEditor")
                     if (!directory.exists()) directory.mkdirs()
                     val image = File(directory, filename)
                     fos = FileOutputStream(image)

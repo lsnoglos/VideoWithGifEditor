@@ -859,7 +859,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                 }
                 override fun onSaveProjectRequested() {
-                    saveProjectLauncher.launch("project.lcprj")
+                    saveProjectLauncher.launch("proyecto.nglv")
                 }
                 override fun onCancelExportJob() {
                     lifecycleScope.launch {
@@ -2410,7 +2410,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
                     if (project.sourceUri.scheme == "file") {
                         val projectSourcePath = project.sourceUri.path
-                        if (projectSourcePath != null && (!::tempInputFile.isInitialized || tempInputFile.absolutePath != projectSourcePath)) {
+                        if (projectSourcePath != null && !isAnimatedGifUri(project.sourceUri) && (!::tempInputFile.isInitialized || tempInputFile.absolutePath != projectSourcePath)) {
                             tempInputFile = File(projectSourcePath)
                             videoFileName = tempInputFile.name
                             try {
@@ -4253,10 +4253,25 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun processMergeVideoUris(selectedVideoUris: List<Uri>) {
         if (selectedVideoUris.isEmpty()) return
+        showLoading("Preparando archivos…")
+        isImportLoading = true
         lifecycleScope.launch {
             val mergeItems = withContext(Dispatchers.IO) {
                 selectedVideoUris.mapNotNull { uri ->
-                    if (isImageUri(uri)) {
+                    if (isAnimatedGifUri(uri)) {
+                        try {
+                            val (prepared, duration) = prepareGifForTimeline(uri)
+                            com.antoniopennino.thecut.models.EditOperation.MergeItem(
+                                uri = prepared, durationMs = duration,
+                                trimStartMs = 0L, trimEndMs = duration, isImage = false
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "No se pudo preparar el GIF", e)
+                            null
+                        }
+                    } else if (isImageUri(uri)) {
                         val ext = if (uri.path?.endsWith(".png", true) == true) ".png" else ".jpg"
                         val cachedFile = copyContentUriToTempFile(uri, "merge_image", ext)
                         val itemUri = if (cachedFile != null) Uri.fromFile(cachedFile) else uri
@@ -4302,6 +4317,8 @@ class VideoEditingActivity : AppCompatActivity() {
                 viewModel.addMergeOperation(mergeItems)
                 Toast.makeText(this@VideoEditingActivity, getString(R.string.str_toast_clips_added, mergeItems.size), Toast.LENGTH_SHORT).show()
             } else {
+                isImportLoading = false
+                hideLoading()
                 Toast.makeText(this@VideoEditingActivity, R.string.toast_failed_to_load_selected_video, Toast.LENGTH_SHORT).show()
             }
         }
@@ -4570,7 +4587,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         if (!project.hasOperations()) {
-            exportVideoFile(videoUri!!)
+            exportVideoFile(if (isAnimatedGifUri(videoUri!!) && ::tempInputFile.isInitialized) Uri.fromFile(tempInputFile) else videoUri!!)
             return
         }
 
@@ -4680,7 +4697,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     
                     val mimeType = if (isAudioOnly) "audio/mpeg" else "video/mp4"
                     val ext = if (isAudioOnly) ".mp3" else ".mp4"
-                    val prefix = if (isAudioOnly) "TheCut_Audio_" else "TheCut_"
+                    val prefix = if (isAudioOnly) "Noel_Audio_" else "Noel_"
 
                     if (customUriString != null) {
                         try {
@@ -4705,7 +4722,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     } else {
                         // Default fallback
                         val defaultDir = if (isAudioOnly) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC) else Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                        val outputDir = File(defaultDir, "TheCut")
+                        val outputDir = File(defaultDir, "NoelVideoEditor")
                         if (!outputDir.exists()) outputDir.mkdirs()
                         val file = File(outputDir, "${prefix}${System.currentTimeMillis()}$ext")
                         outputFile = file
@@ -4746,7 +4763,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         val displayPath = if (customFileUri != null) {
                             "Custom Folder"
                         } else {
-                            outputFile?.absolutePath ?: "Downloads/TheCut"
+                            outputFile?.absolutePath ?: "Downloads/NoelVideoEditor"
                         }
                         Toast.makeText(
                             this@VideoEditingActivity,
@@ -5315,6 +5332,39 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
+    // A GIF is video-like media: keep its animation and original duration.
+    private fun isAnimatedGifUri(uri: Uri): Boolean {
+        val mime = try { contentResolver.getType(uri) } catch (_: Exception) { null }
+        if (mime.equals("image/gif", ignoreCase = true)) return true
+        if ((uri.lastPathSegment ?: "").endsWith(".gif", ignoreCase = true)) return true
+        return try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val header = ByteArray(6)
+                input.read(header) == 6 && String(header, Charsets.US_ASCII).startsWith("GIF8")
+            } ?: false
+        } catch (_: Exception) { false }
+    }
+
+    private suspend fun prepareGifForTimeline(uri: Uri): Pair<Uri, Long> {
+        val duration = try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                android.graphics.Movie.decodeStream(input)?.duration()?.toLong()
+            }
+        } catch (_: Exception) { null }
+        val durationMs = duration?.takeIf { it > 0 } ?: 5000L
+        // Keep the proxy in app files, so saved projects can reopen it after cache cleanup.
+        val mediaDir = File(filesDir, "nglv_media").apply { mkdirs() }
+        val output = File(mediaDir, "gif_${java.util.UUID.randomUUID()}.mp4")
+        return when (val result = ffmpegEngine.generateVideoFromGif(uri, durationMs, output.absolutePath)) {
+            is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success ->
+                Uri.fromFile(File(result.outputPath)) to durationMs
+            is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Failure ->
+                throw IllegalStateException("No se pudo convertir el GIF: ${result.error}")
+            is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Cancelled ->
+                throw kotlinx.coroutines.CancellationException("Importación cancelada")
+        }
+    }
+
     private fun isImageUri(uri: Uri): Boolean {
         val mimeType = try { contentResolver.getType(uri) } catch (e: Exception) { null }
         if (mimeType != null && mimeType.startsWith("image/")) {
@@ -5330,7 +5380,11 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun initializeVideoData() {
         lifecycleScope.launch {
             try {
-                val targetUri = videoUri ?: return@launch
+                val originalUri = videoUri ?: return@launch
+                val targetUri = if (isAnimatedGifUri(originalUri)) {
+                    showLoading("Preparando GIF animado…")
+                    withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri).first }
+                } else originalUri
                 val isImg = isImageUri(targetUri)
 
                 if (isImg) {
@@ -6820,7 +6874,7 @@ class VideoEditingActivity : AppCompatActivity() {
         val isAudioOnly = videoFile.name.endsWith(".mp3")
         val mimeType = if (isAudioOnly) "audio/mpeg" else "video/mp4"
         val ext = if (isAudioOnly) ".mp3" else ".mp4"
-        val prefix = if (isAudioOnly) "TheCut_Audio_" else "TheCut_"
+        val prefix = if (isAudioOnly) "Noel_Audio_" else "Noel_"
         
         val sharedPreferences = getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
         val prefKey = if (isAudioOnly) "export_audio_directory_uri" else "export_directory_uri"
@@ -6855,9 +6909,9 @@ class VideoEditingActivity : AppCompatActivity() {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "${prefix}${System.currentTimeMillis()}$ext")
                 put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                 if (isAudioOnly) {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/TheCut")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/NoelVideoEditor")
                 } else {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/TheCut")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/NoelVideoEditor")
                 }
             }
             val collectionUri = if (isAudioOnly) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -7163,7 +7217,7 @@ class VideoEditingActivity : AppCompatActivity() {
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnSaveAndQuit).setBounceClickListener {
             bottomSheet.dismiss()
             shouldQuitAfterSave = true
-            saveProjectLauncher.launch("project.lcprj")
+            saveProjectLauncher.launch("proyecto.nglv")
         }
 
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnKeepEditing).setBounceClickListener {

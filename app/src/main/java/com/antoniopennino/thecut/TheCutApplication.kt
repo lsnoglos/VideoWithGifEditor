@@ -8,6 +8,11 @@ import com.antoniopennino.thecut.utils.ErrorCode
 class TheCutApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        val dark = getSharedPreferences("thecut_prefs", MODE_PRIVATE).getBoolean("noel_dark_theme", false)
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(
+            if (dark) androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+            else androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO
+        )
         setupGlobalCrashHandler()
     }
 

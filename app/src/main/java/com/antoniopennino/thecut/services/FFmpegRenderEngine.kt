@@ -681,8 +681,13 @@ class FFmpegRenderEngine(private val context: Context) {
 
         // ignore_loop 0 loops the gif infinitely. We then add a silent audio track and limit duration.
         // Try hardware encoder first for fast generation.
-        val command = "-f gif -ignore_loop 0 -i \"$gifPath\" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" -c:v h264_mediacodec -b:v 4M -t $durationSecs -pix_fmt yuv420p -c:a aac -shortest \"$outputPath\""
-        return executeCommand(command)
+        val command = "-y -f gif -ignore_loop 0 -i \"$gifPath\" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" -c:v h264_mediacodec -b:v 4M -t $durationSecs -pix_fmt yuv420p -c:a aac -shortest \"$outputPath\""
+        val hardwareResult = executeCommand(command)
+        if (hardwareResult is RenderResult.Failure) {
+            val softwareCommand = command.replace("-c:v h264_mediacodec -b:v 4M", "-c:v libx264 -preset veryfast -crf 23")
+            return executeCommand(softwareCommand)
+        }
+        return hardwareResult
     }
 
     /**

@@ -177,8 +177,8 @@ class ExportDelegate(
             titleView.text = displayName
             pathView.text = customUri.path ?: customUriString
         } else {
-            titleView.text = "TheCut (Default)"
-            pathView.text = if (isAudioOnly) "Music/TheCut" else "Movies/TheCut"
+            titleView.text = "Noel Video Editor (Predeterminado)"
+            pathView.text = if (isAudioOnly) "Music/NoelVideoEditor" else "Movies/NoelVideoEditor"
         }
     }
 
