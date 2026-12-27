@@ -247,7 +247,7 @@
                 android:layout_marginTop="36dp"
                 android:gravity="center"
                 android:letterSpacing="0.08"
-                android:text="THECUT CREATIVE SUITE"
+                android:text="NOEL VIDEO EDITOR"
                 android:textColor="@color/colorOnSurface"
                 android:alpha="0.3"
                 android:textSize="11sp"

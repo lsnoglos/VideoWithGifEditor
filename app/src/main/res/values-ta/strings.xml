@@ -88,7 +88,7 @@
     <string name="str_v1_0_beta4">v1.0-beta5</string>
     <string name="str_a_privacy_friendly_open_source">ஆண்ட்ராய்டுக்கான தனியுரிமைக்கு முன்னுரிமை தரும் திறந்த மூல வீடியோ எடிட்டர்.\nவாட்டர்மார்க் இல்லாத வீடியோக்களை உங்கள் சாதனத்திலேயே ஏற்றுமதி செய்யுங்கள்.</string>
     <string name="str_support_amp_feedback">ஆதரவு &amp; கருத்துகள்</string>
-    <string name="str_librecuts_is_open_source_help">LibreCuts ஒரு திறந்த மூல திட்டம். GitHub இல் ஸ்டார் செய்வதன் மூலமோ அல்லது பிழைகளைப் புகாரளிப்பதன் மூலமோ இதை மேம்படுத்த எங்களுக்கு உதவுங்கள்.</string>
+    <string name="str_librecuts_is_open_source_help">Noel Video Editor ஒரு திறந்த மூல திட்டம். GitHub இல் ஸ்டார் செய்வதன் மூலமோ அல்லது பிழைகளைப் புகாரளிப்பதன் மூலமோ இதை மேம்படுத்த எங்களுக்கு உதவுங்கள்.</string>
     <string name="str_star_on_github">GitHub-இல் ஸ்டார் செய்யவும்</string>
     <string name="str_report_a_bug">பிழையைப் புகாரளிக்கவும்</string>
     <string name="str_sponsor_project">திட்டத்திற்கு நிதியுதவி அளிக்கவும்</string>
@@ -157,7 +157,7 @@
     <string name="str_system_default">சாதன இயல்புநிலை</string>
     <string name="str_opacity">ஒளிபுகாமை</string>
     <string name="str_reset">மீட்டமை</string>
-    <string name="str_help_translate">LibreCuts-ஐ மொழிபெயர்க்கவும்</string>
+    <string name="str_help_translate">Noel Video Editor-ஐ மொழிபெயர்க்கவும்</string>
     <string name="str_contribute_translations_on_weblate">Weblate இல் மொழிபெயர்ப்புகளைப் பங்களிக்கவும்</string>
     <string name="str_fullscreen_editor">முழுத்திரை எடிட்டர்</string>
     <string name="str_fullscreen_editor_desc">எடிட் செய்யும் போது நிலைப்பட்டி மற்றும் வழிசெலுத்தல் பட்டியை மறைக்கவும்</string>

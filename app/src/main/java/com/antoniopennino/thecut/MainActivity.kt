@@ -244,15 +244,18 @@ class MainActivity : AppCompatActivity() {
             binding.tvAboutVersion.text = "v1.0-beta5"
         }
 
-        // Setup GitHub and Translation button listeners
+        // El catálogo de traducción y patrocinio original no pertenece a esta aplicación.
+        binding.btnTranslate.visibility = View.GONE
+        binding.btnSponsor.visibility = View.GONE
+        // Enlaces al repositorio de Noel Video Editor
         binding.btnStarGithub.setBounceClickListener {
-            openUrl("https://github.com/tharunbirla/TheCut")
+            openUrl("https://github.com/lsnoglos/VideoWithGifEditor")
         }
         binding.btnTranslate.setBounceClickListener {
             openUrl("https://hosted.weblate.org/engage/librecuts/")
         }
         binding.btnReportBug.setBounceClickListener {
-            openUrl("https://github.com/AntonioPennino/TheCut/issues")
+            openUrl("https://github.com/lsnoglos/VideoWithGifEditor/issues")
         }
         binding.btnSponsor.setBounceClickListener {
             openUrl("https://github.com/sponsors/tharunbirla")
@@ -656,9 +659,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         view.findViewById<View>(R.id.layoutStarGithub)?.setBounceClickListener {
-            openUrl("https://github.com/tharunbirla/TheCut")
+            openUrl("https://github.com/lsnoglos/VideoWithGifEditor")
         }
 
+        view.findViewById<View>(R.id.layoutSponsorGithub)?.visibility = View.GONE
+        view.findViewById<View>(R.id.layoutDiscord)?.visibility = View.GONE
         view.findViewById<View>(R.id.layoutSponsorGithub)?.setBounceClickListener {
             openUrl("https://github.com/sponsors/tharunbirla")
         }
@@ -668,7 +673,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         view.findViewById<View>(R.id.layoutTroubleshooting)?.setBounceClickListener {
-            openUrl("https://github.com/AntonioPennino/TheCut/wiki/Error-Codes-&-Troubleshooting")
+            openUrl("https://github.com/lsnoglos/VideoWithGifEditor/issues")
         }
 
         view.findViewById<View>(R.id.btnOnboardingGetStarted)?.setBounceClickListener {
@@ -686,6 +691,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun checkForUpdates() {
         showToast("Checking for updates in browser...")
-        openUrl("https://github.com/AntonioPennino/TheCut/releases/latest")
+        openUrl("https://github.com/lsnoglos/VideoWithGifEditor/releases")
     }
 }

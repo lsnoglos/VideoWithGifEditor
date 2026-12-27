@@ -88,7 +88,7 @@
     <string name="str_v1_0_beta4">v1.0-beta5</string>
     <string name="str_a_privacy_friendly_open_source">Privaatsussõbralik ja avatud lähtekoodiga videotöötlusrakendus Androidile.\nEkspordi vesimärgita videoid otse oma seadmesse.</string>
     <string name="str_support_amp_feedback">Tugi ja tagasiside</string>
-    <string name="str_librecuts_is_open_source_help">LibreCuts on avatud lähtekoodiga. Aita meil rakendust täiustada, lisades projektile GitHubis tärni või teavitades vigadest.</string>
+    <string name="str_librecuts_is_open_source_help">Noel Video Editor on avatud lähtekoodiga. Aita meil rakendust täiustada, lisades projektile GitHubis tärni või teavitades vigadest.</string>
     <string name="str_star_on_github">Märgi GitHubis tärniga</string>
     <string name="str_report_a_bug">Teavita veast</string>
     <string name="str_sponsor_project">Toeta projekti</string>
@@ -157,7 +157,7 @@
     <string name="str_system_default">Süsteemi vaikeseadistus</string>
     <string name="str_opacity">Läbipaistvus</string>
     <string name="str_reset">Lähtesta</string>
-    <string name="str_help_translate">Aita LibreCutsi tõlkimisel</string>
+    <string name="str_help_translate">Aita Noel Video Editori tõlkimisel</string>
     <string name="str_contribute_translations_on_weblate">Osale tõlkimisel Weblate\'i teenuses</string>
     <string name="str_fullscreen_editor">Muutmisvaade täisekraanina</string>
     <string name="str_fullscreen_editor_desc">Muutmise ajal peida oleku- ja menüüriba</string>

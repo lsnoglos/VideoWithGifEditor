@@ -83,7 +83,7 @@
     <string name="str_v1_0_beta4">v1.0-beta5</string>
     <string name="str_a_privacy_friendly_open_source">Een privacy vriendelijke, open source videobewerker voor Android.\nExporteer watermerkvrije video\'s lokaal.</string>
     <string name="str_support_amp_feedback">Ondersteuning &amp; Feedback</string>
-    <string name="str_librecuts_is_open_source_help">LibreCuts is open source. Help ons door het project op GitHub een sterretje te geven of bugs te melden.</string>
+    <string name="str_librecuts_is_open_source_help">Noel Video Editor is open source. Help ons door het project op GitHub een sterretje te geven of bugs te melden.</string>
     <string name="str_star_on_github">Ster op GitHub</string>
     <string name="str_report_a_bug">Fout melden</string>
     <string name="str_sponsor_project">Project sponsoren</string>
@@ -144,7 +144,7 @@
     <string name="str_system_default">Systeemtaal</string>
     <string name="str_opacity">Doorzichtigheid</string>
     <string name="str_reset">Opnieuw instellen</string>
-    <string name="str_help_translate">Vertaal LibreCuts</string>
+    <string name="str_help_translate">Vertaal Noel Video Editor</string>
     <string name="str_contribute_translations_on_weblate">Vertalingen op Weblate bijdragen</string>
     <string name="str_fullscreen_editor">Volledig scherm</string>
     <string name="str_fullscreen_editor_desc">Statusbalk en navigatiebalk verbergen tijdens het bewerken</string>

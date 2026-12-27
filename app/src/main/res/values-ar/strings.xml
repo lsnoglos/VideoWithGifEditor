@@ -88,7 +88,7 @@
     <string name="str_v1_0_beta4">الإصدار التجريبي- 1.0إص</string>
     <string name="str_a_privacy_friendly_open_source">محرر فيديو مفتوح المصدر وآمن للخصوصية لأجهزة أندرويد.\n تصدير الفيديوهات بدون علامة مائية.</string>
     <string name="str_support_amp_feedback">الدعم والتعليقات</string>
-    <string name="str_librecuts_is_open_source_help">LibreCuts برنامج مفتوح المصدر. ساعدنا في تحسينه من خلال وضع نجمة على المشروع في GitHub أو الإبلاغ عن الأخطاء.</string>
+    <string name="str_librecuts_is_open_source_help">Noel Video Editor برنامج مفتوح المصدر. ساعدنا في تحسينه من خلال وضع نجمة على المشروع في GitHub أو الإبلاغ عن الأخطاء.</string>
     <string name="str_star_on_github">ضع نجمة على GitHub</string>
     <string name="str_report_a_bug">الإبلاغ عن خطأ</string>
     <string name="str_sponsor_project">مشروع الراعي</string>
@@ -157,7 +157,7 @@
     <string name="str_system_default">الإعدادات الافتراضية للنظام</string>
     <string name="str_opacity">الشفافية</string>
     <string name="str_reset">إعادة ضبط</string>
-    <string name="str_help_translate">ترجمة LibreCuts</string>
+    <string name="str_help_translate">ترجمة Noel Video Editor</string>
     <string name="str_contribute_translations_on_weblate">ساهم في الترجمة على موقع Weblate</string>
     <string name="str_fullscreen_editor">محرر ملء الشاشة</string>
     <string name="str_fullscreen_editor_desc">إخفاء شريط الحالة وشريط التنقل أثناء التحرير</string>
