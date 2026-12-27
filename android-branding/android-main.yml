@@ -2,6 +2,7 @@ name: Crear APK Noel Video Editor
 on:
   push:
     branches: [main]
+    paths: ['app/**', 'gradle/**', 'gradle.properties', 'build.gradle', 'settings.gradle']
   workflow_dispatch:
 
 permissions:
