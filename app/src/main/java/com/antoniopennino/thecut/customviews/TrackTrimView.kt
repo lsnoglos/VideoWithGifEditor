@@ -44,6 +44,7 @@ class TrackTrimView @JvmOverloads constructor(
     var trackThumbnail: android.graphics.Bitmap? = null
     var isAudioTrack: Boolean = false
     var onTrackClicked: (() -> Unit)? = null
+    var onTrackPositionClicked: ((Long) -> Unit)? = null
     
     var beats: List<Long> = emptyList()
     var internalStartMs: Long = 0L
@@ -379,6 +380,7 @@ class TrackTrimView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!isTrimEnabled) return true
+                if (onTrackPositionClicked != null && kotlin.math.abs(event.x - downTouchX) <= 10f) return true
                 val dx = event.x - lastTouchX
                 val dtMs = (dx * msPerPixel).toLong()
 
@@ -429,7 +431,9 @@ class TrackTrimView @JvmOverloads constructor(
                             onTrackClicked?.invoke()
                         }
                     } else {
-                        if (!wasDrag && dragTarget == DragTarget.CENTER && event.action == MotionEvent.ACTION_UP) {
+                        if (!wasDrag && event.action == MotionEvent.ACTION_UP && onTrackPositionClicked != null) {
+                            onTrackPositionClicked?.invoke((event.x * msPerPixel).toLong().coerceIn(startTimeMs, endTimeMs))
+                        } else if (!wasDrag && dragTarget == DragTarget.CENTER && event.action == MotionEvent.ACTION_UP) {
                             onTrackClicked?.invoke()
                         } else if (wasDrag) {
                             onTrimChanged?.invoke(startTimeMs, endTimeMs, dragTarget)

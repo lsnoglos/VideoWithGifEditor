@@ -2388,6 +2388,7 @@ class VideoEditingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             viewModel.selectedOperationId.collect { selectedId ->
                 findViewById<View>(R.id.audioQuickActions)?.visibility = View.GONE
+                findViewById<View>(R.id.editingControlsScroll)?.visibility = View.VISIBLE
                 if (selectedId != null && isShowingPreview) dismissPreview()
                 textOverlayView?.hiddenOperationId = selectedId
                 imageOverlayView?.hiddenOperationId = selectedId
@@ -2423,6 +2424,8 @@ class VideoEditingActivity : AppCompatActivity() {
                         is EditOperation.AddBackgroundAudio -> {
                             closeActiveEditingModes()
                             selectedVideoIndex = null
+                            editingControlsWrapper.visibility = View.GONE
+                            findViewById<View>(R.id.editingControlsScroll)?.visibility = View.GONE
                             findViewById<View>(R.id.audioQuickActions)?.visibility = View.VISIBLE
                         }
                         else -> {}
@@ -3842,6 +3845,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun setupAudioQuickActions() {
+        findViewById<View>(R.id.audioQuickCancel)?.setOnClickListener { viewModel.selectOperation(null) }
         findViewById<View>(R.id.audioQuickSplit)?.setOnClickListener { splitSelectedAudio() }
         findViewById<View>(R.id.audioQuickEdit)?.setOnClickListener {
             val id = viewModel.selectedOperationId.value
@@ -5512,6 +5516,7 @@ class VideoEditingActivity : AppCompatActivity() {
         return if (hasAudio) total + 30_000L else total
     }
 
+    private var previewVisualKey: String? = null
     private var lastAppliedFilterName: String? = null
     private var lastAppliedAdjust: com.antoniopennino.thecut.models.EditOperation.Adjust? = null
 
@@ -5657,7 +5662,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (totalDuration > 0) {
             updateDurationDisplay(currentGlobalPos.toInt(), totalDuration.toInt())
             
-            if (!isUserScrollingTimeline && !isTrackDragging) {
+            if (player.isPlaying && !isUserScrollingTimeline && !isTrackDragging) {
                 val targetScrollX = (currentGlobalPos * pixelsPerMs).toInt()
                 isProgrammaticScroll = true
                 timelineHorizontalScroll.scrollTo(targetScrollX, 0)
@@ -5696,21 +5701,27 @@ class VideoEditingActivity : AppCompatActivity() {
                 mainVideoMaskContainer?.maskConfig = evaluatedMask
 
                 val activeItem = sequenceItems[activeClipIndex]
-                val afterVideo = currentGlobalPos >= getVideoSequenceDuration()
-                if (afterVideo) {
-                    photoSequencePreviewImageView?.setImageDrawable(null)
-                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.BLACK)
-                    photoSequencePreviewImageView?.visibility = View.VISIBLE
-                    playerView.visibility = View.INVISIBLE
-                } else if (activeItem.isImage || isImageUri(activeItem.uri)) {
-                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    photoSequencePreviewImageView?.visibility = View.VISIBLE
-                    playerView.visibility = View.INVISIBLE
-                    photoSequencePreviewImageView?.setImageURI(activeItem.uri)
-                } else {
-                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    photoSequencePreviewImageView?.visibility = View.GONE
-                    playerView.visibility = View.VISIBLE
+                val videoEnd = sequenceItems.sumOf { it.trimmedDurationMs }
+                val afterVideo = totalDuration > videoEnd && currentGlobalPos >= videoEnd
+                val isImage = activeItem.isImage || isImageUri(activeItem.uri)
+                val visualKey = if (afterVideo) "black" else if (isImage) "image:${activeItem.uri}" else "video"
+                if (previewVisualKey != visualKey) {
+                    previewVisualKey = visualKey
+                    if (afterVideo) {
+                        photoSequencePreviewImageView?.setImageDrawable(null)
+                        photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.BLACK)
+                        photoSequencePreviewImageView?.visibility = View.VISIBLE
+                        playerView.visibility = View.INVISIBLE
+                    } else if (isImage) {
+                        photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        photoSequencePreviewImageView?.visibility = View.VISIBLE
+                        playerView.visibility = View.INVISIBLE
+                        photoSequencePreviewImageView?.setImageURI(activeItem.uri)
+                    } else {
+                        photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        photoSequencePreviewImageView?.visibility = View.GONE
+                        playerView.visibility = View.VISIBLE
+                    }
                 }
             }
             
@@ -5810,12 +5821,14 @@ class VideoEditingActivity : AppCompatActivity() {
 
         var remainingPos = clampedPosition
         var index = 0
-        while (index < chunkDurationsMs.size && remainingPos > chunkDurationsMs[index]) {
+        while (index < chunkDurationsMs.size - 1 && remainingPos >= chunkDurationsMs[index]) {
             remainingPos -= chunkDurationsMs[index]
             index++
         }
         if (index < chunkDurationsMs.size) {
-            player.seekTo(index, remainingPos)
+            if (player.currentMediaItemIndex != index || kotlin.math.abs(player.currentPosition - remainingPos) > 25L) {
+                player.seekTo(index, remainingPos)
+            }
         } else if (chunkDurationsMs.isNotEmpty()) {
             val lastIndex = chunkDurationsMs.size - 1
             player.seekTo(lastIndex, chunkDurationsMs[lastIndex])
@@ -6414,10 +6427,10 @@ class VideoEditingActivity : AppCompatActivity() {
             newChunkDurations.add(chunkDurationMs)
         }
         
+        val globalPos = getGlobalPosition()
         chunkDurationsMs = newChunkDurations
         val finalSource = com.google.android.exoplayer2.source.ConcatenatingMediaSource(*chunkedSources.toTypedArray())
 
-        val globalPos = getGlobalPosition()
         val wasPlaying = player.isPlaying
         
         player.setMediaSource(finalSource)
@@ -6815,12 +6828,13 @@ class VideoEditingActivity : AppCompatActivity() {
                     isAudioTrack = true
                     isSelectedTrack = (op.id == viewModel.selectedOperationId.value)
                     trackIcon = androidx.core.content.ContextCompat.getDrawable(this@VideoEditingActivity, R.drawable.ic_audio_24)
-                    onTrackClicked = {
-                        if (viewModel.selectedOperationId.value == op.id) {
-                            viewModel.selectOperation(null)
-                        } else {
-                            viewModel.selectOperation(op.id)
-                        }
+                    onTrackPositionClicked = { timeMs ->
+                        if (::player.isInitialized) player.pause()
+                        viewModel.selectOperation(op.id)
+                        isProgrammaticScroll = true
+                        timelineHorizontalScroll.scrollTo((timeMs * pixelsPerMs).toInt(), 0)
+                        isProgrammaticScroll = false
+                        seekToGlobalPosition(timeMs, force = true)
                     }
                     maxDurationMs = totalSequenceDuration
                     val sourceLength = if (op.originalDurationMs > 0L) op.originalDurationMs else op.internalEndMs
@@ -6857,8 +6871,6 @@ class VideoEditingActivity : AppCompatActivity() {
                             seekToGlobalPosition(start)
                         } else if (deltaEnd != 0L) {
                             seekToGlobalPosition(end)
-                        } else {
-                            seekToGlobalPosition(start)
                         }
                     }
                     onDragStateChanged = { isDragging ->

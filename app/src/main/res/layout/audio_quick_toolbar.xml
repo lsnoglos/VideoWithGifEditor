@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<HorizontalScrollView xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp"
+    android:scrollbars="none" android:background="@drawable/bg_bottom_nav_docked" android:elevation="12dp" android:fillViewport="true">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:paddingVertical="8dp" android:paddingHorizontal="8dp">
+        <LinearLayout android:layout_width="wrap_content" android:minWidth="68dp" android:paddingHorizontal="4dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/audioQuickCancel" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_close_24" android:padding="8dp" android:scaleType="fitCenter" android:contentDescription="Cerrar" app:tint="@color/toolTextInactive" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Cerrar" android:textSize="11sp" android:singleLine="true" android:fontFamily="sans-serif-medium" android:textColor="@color/toolTextInactive" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="wrap_content" android:minWidth="68dp" android:paddingHorizontal="4dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/audioQuickSplit" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_cut_24" android:padding="8dp" android:scaleType="fitCenter" android:contentDescription="Dividir" app:tint="@color/toolTextInactive" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Dividir" android:textSize="11sp" android:singleLine="true" android:fontFamily="sans-serif-medium" android:textColor="@color/toolTextInactive" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="wrap_content" android:minWidth="68dp" android:paddingHorizontal="4dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/audioQuickCloseGap" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_audio_close_gap_24" android:padding="8dp" android:scaleType="fitCenter" android:contentDescription="Pegar" app:tint="@color/toolTextInactive" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Pegar" android:textSize="11sp" android:singleLine="true" android:fontFamily="sans-serif-medium" android:textColor="@color/toolTextInactive" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="wrap_content" android:minWidth="68dp" android:paddingHorizontal="4dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/audioQuickEdit" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_audio_magic_24" android:padding="8dp" android:scaleType="fitCenter" android:contentDescription="Editor" app:tint="@color/colorPrimary" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Editor" android:textSize="11sp" android:singleLine="true" android:fontFamily="sans-serif-medium" android:textColor="@color/colorPrimary" />
+        </LinearLayout>
+    </LinearLayout>
+</HorizontalScrollView>
