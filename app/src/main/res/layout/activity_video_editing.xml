@@ -560,6 +560,24 @@
                 </LinearLayout>
             </FrameLayout>
 
+            <LinearLayout
+                android:id="@+id/audioQuickActions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center"
+                android:visibility="gone">
+                <Button android:id="@+id/audioQuickSplit"
+                    android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
+                    android:text="Dividir" android:textAllCaps="false" />
+                <Button android:id="@+id/audioQuickEdit"
+                    android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
+                    android:text="Editor" android:textAllCaps="false" />
+                <Button android:id="@+id/audioQuickCloseGap"
+                    android:layout_width="0dp" android:layout_height="44dp" android:layout_weight="1"
+                    android:text="Pegar ←" android:textAllCaps="false" />
+            </LinearLayout>
+
             <View
                 android:id="@+id/timelineDivider"
                 android:layout_width="40dp"

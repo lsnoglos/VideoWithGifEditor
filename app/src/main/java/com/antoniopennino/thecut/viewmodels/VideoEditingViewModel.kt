@@ -684,10 +684,12 @@ class VideoEditingViewModel : ViewModel() {
 
         var sourceVideoWidth = 1280
         var sourceVideoHeight = 720
+        var sourceDurationMs = 0L
         try {
             val retriever = android.media.MediaMetadataRetriever()
             try {
                 retriever.setDataSource(sourceFilePath)
+                sourceDurationMs = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val wStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
                 val hStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 val rStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
@@ -740,6 +742,7 @@ class VideoEditingViewModel : ViewModel() {
         val nonMergeOps = operations.filterNot { it is EditOperation.Merge }
         val trimOp = operations.filterIsInstance<EditOperation.Trim>().lastOrNull()
         val audioOps = operations.filterIsInstance<EditOperation.AddBackgroundAudio>()
+        val latestAudioEndSec = (audioOps.maxOfOrNull { it.endTimeMs ?: 0L } ?: 0L) / 1000.0
         val audioMuted = operations.any { it is EditOperation.MuteAudio }
         val videoOps = nonMergeOps.filter { it is EditOperation.Crop || it is EditOperation.AddText || it is EditOperation.AddImageOverlay || it is EditOperation.AddSubtitles }
         val imageOps = operations.filterIsInstance<EditOperation.AddImageOverlay>()
@@ -1180,8 +1183,8 @@ class VideoEditingViewModel : ViewModel() {
             var currentVideoLabel = currentVLabel
             var currentAudioLabel = currentALabel
 
-            outputDuration = accumulatedDuration
-
+            val tailSeconds = (latestAudioEndSec - accumulatedDuration).coerceAtLeast(0.0)
+            outputDuration = maxOf(accumulatedDuration, latestAudioEndSec)
 
             val (sourceVideoStages, tempVideoLabel) = buildVideoFilterStages(
                 operations = videoOps,
@@ -1193,7 +1196,8 @@ class VideoEditingViewModel : ViewModel() {
             )
             filterParts.addAll(sourceVideoStages)
             val finalVideoLabel = "[fmtv]"
-            filterParts.add("${tempVideoLabel}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p$finalVideoLabel")
+            val padTail = if (tailSeconds > 0.001) "tpad=stop_mode=add:color=black:stop_duration=$tailSeconds," else ""
+            filterParts.add("${tempVideoLabel}${padTail}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p$finalVideoLabel")
 
             if (audioMuted) {
                 filterParts.add("${currentAudioLabel}anullsink")
@@ -1409,7 +1413,7 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── Video filter stages (crop, text, image overlays) ──
-        val (videoStages, finalVideoLabel) = buildVideoFilterStages(
+        val (videoStages, unpaddedVideoLabel) = buildVideoFilterStages(
             operations = videoOps,
             fontFilePath = fontFilePath,
             inputLabel = currentInputVideoLabel,
@@ -1418,6 +1422,14 @@ class VideoEditingViewModel : ViewModel() {
             sourceVideoHeight = sourceVideoHeight
         )
         filterComplexParts.addAll(videoStages)
+        val videoDurationSec = outputDuration ?: if (isMainImage) 5.0 else sourceDurationMs / 1000.0
+        val tailSeconds = if (videoDurationSec > 0.0) (latestAudioEndSec - videoDurationSec).coerceAtLeast(0.0) else 0.0
+        var finalVideoLabel = unpaddedVideoLabel
+        if (tailSeconds > 0.001) {
+            finalVideoLabel = "[audio_tail_video]"
+            filterComplexParts.add("${unpaddedVideoLabel}tpad=stop_mode=add:color=black:stop_duration=$tailSeconds$finalVideoLabel")
+            outputDuration = maxOf(videoDurationSec, latestAudioEndSec)
+        }
 
         // ── Audio filter stages (multi-track adelay + volume mixing) ──
         var finalAudioLabel: String? = null
@@ -1534,7 +1546,7 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── Assemble the command ──
-        val hasVideoFilters = videoStages.isNotEmpty() || prepFilters.isNotEmpty()
+        val hasVideoFilters = videoStages.isNotEmpty() || prepFilters.isNotEmpty() || tailSeconds > 0.001
         val hasAudioFilters = finalAudioLabel != null
 
         if (hasVideoFilters || hasAudioFilters) {

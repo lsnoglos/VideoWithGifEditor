@@ -19,6 +19,8 @@ class TrackTrimView @JvmOverloads constructor(
 
     var videoDurationMs: Long = 0L
     var maxDurationMs: Long = 0L
+    var minTrimStartMs: Long = 0L
+    var maxTrimEndMs: Long? = null
     var maxSelectionDurationMs: Long? = null
     var startTimeMs: Long = 0L
     var endTimeMs: Long = 0L
@@ -382,7 +384,7 @@ class TrackTrimView @JvmOverloads constructor(
 
                 when (dragTarget) {
                     DragTarget.LEFT -> {
-                        val minStart = 0L
+                        val minStart = minTrimStartMs.coerceAtLeast(0L)
                         var maxStart = endTimeMs - 100L
                         if (maxSelectionDurationMs != null && endTimeMs - (startTimeMs + dtMs) > maxSelectionDurationMs!!) {
                             // If user drags left making the window larger than max, limit it
@@ -393,7 +395,8 @@ class TrackTrimView @JvmOverloads constructor(
                     }
                     DragTarget.RIGHT -> {
                         val minEnd = startTimeMs + 100L
-                        val limit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
+                        val workspaceLimit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
+                        val limit = minOf(workspaceLimit, maxTrimEndMs ?: workspaceLimit)
                         if (maxSelectionDurationMs != null && (endTimeMs + dtMs) - startTimeMs > maxSelectionDurationMs!!) {
                             // If user drags right making the window larger than max, limit it
                             endTimeMs = startTimeMs + maxSelectionDurationMs!!

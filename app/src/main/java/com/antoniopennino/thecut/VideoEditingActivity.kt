@@ -948,6 +948,7 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         )
         setupTimelineInteractions()
+        setupAudioQuickActions()
         setupPreviewOverlays()
         setupTextEditingToolbar()
         setupDraggableImageOverlay()
@@ -2386,6 +2387,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             viewModel.selectedOperationId.collect { selectedId ->
+                findViewById<View>(R.id.audioQuickActions)?.visibility = View.GONE
                 if (selectedId != null && isShowingPreview) dismissPreview()
                 textOverlayView?.hiddenOperationId = selectedId
                 imageOverlayView?.hiddenOperationId = selectedId
@@ -2419,7 +2421,9 @@ class VideoEditingActivity : AppCompatActivity() {
                             enterImageEditingModeForEdit(op.rotationAngle)
                         }
                         is EditOperation.AddBackgroundAudio -> {
-                            showAudioMiniEditor(op)
+                            closeActiveEditingModes()
+                            selectedVideoIndex = null
+                            findViewById<View>(R.id.audioQuickActions)?.visibility = View.VISIBLE
                         }
                         else -> {}
                     }
@@ -3835,6 +3839,51 @@ class VideoEditingActivity : AppCompatActivity() {
         })
         audioEditSnapshot = null
         audioEditSplitIds.clear()
+    }
+
+    private fun setupAudioQuickActions() {
+        findViewById<View>(R.id.audioQuickSplit)?.setOnClickListener { splitSelectedAudio() }
+        findViewById<View>(R.id.audioQuickEdit)?.setOnClickListener {
+            val id = viewModel.selectedOperationId.value
+            val op = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id }
+            if (op != null) showAudioMiniEditor(op)
+        }
+        findViewById<View>(R.id.audioQuickCloseGap)?.setOnClickListener { closeSelectedAudioGap() }
+    }
+
+    private fun closeSelectedAudioGap() {
+        val selectedId = viewModel.selectedOperationId.value ?: return
+        val audio = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>().orEmpty()
+        val selected = audio.find { it.id == selectedId } ?: return
+        val start = selected.startTimeMs ?: 0L
+        val previousEnd = audio.asSequence().filter { it.id != selected.id }
+            .mapNotNull { it.endTimeMs }.filter { it <= start }.maxOrNull() ?: 0L
+        val shift = start - previousEnd
+        if (shift <= 0L) {
+            Toast.makeText(this, "Ya está junto al fragmento anterior", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val ids = mutableSetOf(selected.id)
+        var end = selected.endTimeMs ?: start
+        while (true) {
+            val next = audio.filter {
+                it.id !in ids && it.audioUri == selected.audioUri &&
+                    kotlin.math.abs((it.startTimeMs ?: 0L) - end) <= 50L
+            }
+            if (next.size != 1) break
+            val item = next[0]
+            ids.add(item.id)
+            end = item.endTimeMs ?: break
+        }
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Cerrar espacio de audio") { ops ->
+            ops.map { op ->
+                if (op is EditOperation.AddBackgroundAudio && op.id in ids) {
+                    op.copy(startTimeMs = ((op.startTimeMs ?: 0L) - shift).coerceAtLeast(0L),
+                        endTimeMs = op.endTimeMs?.let { it - shift })
+                } else op
+            }
+        })
+        Toast.makeText(this, "Se cerró el espacio", Toast.LENGTH_SHORT).show()
     }
 
     private fun splitSelectedAudio() {
@@ -5300,7 +5349,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         viewModel.project.value?.let { updateFrameInfo(it) }
                         val totalDuration = getTotalSequenceDuration()
                         customVideoSeeker.setVideoDuration(totalDuration)
-                        timeRulerView.setVideoDuration(totalDuration)
+                        timeRulerView.setVideoDuration(getEditingTimelineDuration())
                         updateDurationDisplay(getGlobalPosition().toInt(), totalDuration.toInt())
                         
                         if (!isInitialFitDone && totalDuration > 0L) {
@@ -5445,8 +5494,22 @@ class VideoEditingActivity : AppCompatActivity() {
         return pos + player.currentPosition
     }
 
+    private fun getVideoSequenceDuration(): Long =
+        getSequenceItems().sumOf { it.trimmedDurationMs }
+
     private fun getTotalSequenceDuration(): Long {
-        return getSequenceItems().sumOf { it.trimmedDurationMs }
+        val videoEnd = getVideoSequenceDuration()
+        val audioEnd = viewModel.project.value?.operations
+            ?.filterIsInstance<EditOperation.AddBackgroundAudio>()
+            ?.maxOfOrNull { it.endTimeMs ?: videoEnd } ?: 0L
+        return maxOf(videoEnd, audioEnd)
+    }
+
+    // Reserve space after the actual project end for extending clips.
+    private fun getEditingTimelineDuration(): Long {
+        val total = getTotalSequenceDuration()
+        val hasAudio = viewModel.project.value?.operations?.any { it is EditOperation.AddBackgroundAudio } == true
+        return if (hasAudio) total + 30_000L else total
     }
 
     private var lastAppliedFilterName: String? = null
@@ -5633,11 +5696,19 @@ class VideoEditingActivity : AppCompatActivity() {
                 mainVideoMaskContainer?.maskConfig = evaluatedMask
 
                 val activeItem = sequenceItems[activeClipIndex]
-                if (activeItem.isImage || isImageUri(activeItem.uri)) {
+                val afterVideo = currentGlobalPos >= getVideoSequenceDuration()
+                if (afterVideo) {
+                    photoSequencePreviewImageView?.setImageDrawable(null)
+                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.BLACK)
+                    photoSequencePreviewImageView?.visibility = View.VISIBLE
+                    playerView.visibility = View.INVISIBLE
+                } else if (activeItem.isImage || isImageUri(activeItem.uri)) {
+                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     photoSequencePreviewImageView?.visibility = View.VISIBLE
                     playerView.visibility = View.INVISIBLE
                     photoSequencePreviewImageView?.setImageURI(activeItem.uri)
                 } else {
+                    photoSequencePreviewImageView?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     photoSequencePreviewImageView?.visibility = View.GONE
                     playerView.visibility = View.VISIBLE
                 }
@@ -5721,6 +5792,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (!::player.isInitialized) return
         if (!force && player.playWhenReady) player.pause()
         
+        val clampedPosition = globalPos.coerceIn(0L, getTotalSequenceDuration().coerceAtLeast(0L))
         val currentTime = System.currentTimeMillis()
         if (!force && (currentTime - lastSeekCallTimeMs) < 60) {
             pendingSeekRunnable?.let { customVideoSeeker.removeCallbacks(it) }
@@ -5733,10 +5805,10 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         
         pendingSeekRunnable?.let { customVideoSeeker.removeCallbacks(it) }
-        lastSoughtGlobalPos = globalPos
+        lastSoughtGlobalPos = clampedPosition
         lastSeekCallTimeMs = currentTime
 
-        var remainingPos = globalPos
+        var remainingPos = clampedPosition
         var index = 0
         while (index < chunkDurationsMs.size && remainingPos > chunkDurationsMs[index]) {
             remainingPos -= chunkDurationsMs[index]
@@ -5749,12 +5821,12 @@ class VideoEditingActivity : AppCompatActivity() {
             player.seekTo(lastIndex, chunkDurationsMs[lastIndex])
         }
         val totalDuration = getTotalSequenceDuration()
-        updateDurationDisplay(globalPos.toInt(), totalDuration.toInt())
-        textOverlayView?.currentPositionMs = globalPos
-        imageOverlayView?.currentPositionMs = globalPos
+        updateDurationDisplay(clampedPosition.toInt(), totalDuration.toInt())
+        textOverlayView?.currentPositionMs = clampedPosition
+        imageOverlayView?.currentPositionMs = clampedPosition
 
         if (isKeyframeEditingMode) {
-            updateDraggableOverlayFromKeyframes(globalPos)
+            updateDraggableOverlayFromKeyframes(clampedPosition)
         }
     }
 
@@ -6103,22 +6175,24 @@ class VideoEditingActivity : AppCompatActivity() {
 
         // Do not reset the player when only an overlay or audio parameter changes.
         val muteOps = project.operations.filterIsInstance<EditOperation.MuteClip>()
-        val signature = 31 * sequenceItems.hashCode() + muteOps.hashCode()
+        val signature = 31 * (31 * sequenceItems.hashCode() + muteOps.hashCode()) + totalSequenceDuration.hashCode()
         if (sequenceSourceSignature != signature) {
             sequenceSourceSignature = signature
             rebuildPlayerSource(sequenceItems, totalSequenceDuration)
         }
         syncTimelineAudio()
 
-        timelineController.applyTimelineWidths(totalSequenceDuration)
+        val editingDuration = getEditingTimelineDuration()
+        timelineController.applyTimelineWidths(editingDuration)
+        customVideoSeeker.setVideoDuration(totalSequenceDuration)
 
         renderSequenceTrack(project, sequenceItems)
 
-        renderOverlayTracks(project, totalSequenceDuration)
+        renderOverlayTracks(project, editingDuration)
 
-        renderAudioTracks(project, totalSequenceDuration)
+        renderAudioTracks(project, editingDuration)
 
-        timelineController.renderKeyframeTracks(project.operations, totalSequenceDuration)
+        timelineController.renderKeyframeTracks(project.operations, editingDuration)
 
         if (activeExtractionCount == 0 && isImportLoading) {
             isImportLoading = false
@@ -6749,6 +6823,11 @@ class VideoEditingActivity : AppCompatActivity() {
                         }
                     }
                     maxDurationMs = totalSequenceDuration
+                    val sourceLength = if (op.originalDurationMs > 0L) op.originalDurationMs else op.internalEndMs
+                    minTrimStartMs = ((op.startTimeMs ?: 0L) - op.internalStartMs).coerceAtLeast(0L)
+                    if (sourceLength > op.internalStartMs) {
+                        maxTrimEndMs = (op.startTimeMs ?: 0L) + sourceLength - op.internalStartMs
+                    }
                     activeStartMs = op.startTimeMs ?: 0L
                     activeEndMs = op.endTimeMs ?: totalSequenceDuration
                     customMsPerPixel = 1.0f / pixelsPerMs
@@ -6760,12 +6839,17 @@ class VideoEditingActivity : AppCompatActivity() {
                             (it as? com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio)?.id == op.id 
                         } as? com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio
                         if (oldOp != null) {
-                            var newInternalStart = oldOp.internalStartMs
-                            if (target == com.antoniopennino.thecut.customviews.TrackTrimView.DragTarget.LEFT) {
-                                val delta = start - (oldOp.startTimeMs ?: 0L)
-                                newInternalStart = (newInternalStart + delta).coerceAtLeast(0L)
-                            }
-                            viewModel.updateOperation(oldOp.copy(startTimeMs = start, endTimeMs = end, internalStartMs = newInternalStart))
+                            val oldStart = oldOp.startTimeMs ?: 0L
+                            val left = target == com.antoniopennino.thecut.customviews.TrackTrimView.DragTarget.LEFT
+                            val actualStart = if (left) maxOf(start, oldStart - oldOp.internalStartMs) else start
+                            val internalStart = if (left) (oldOp.internalStartMs + actualStart - oldStart).coerceAtLeast(0L) else oldOp.internalStartMs
+                            val sourceEnd = if (oldOp.originalDurationMs > 0L) oldOp.originalDurationMs
+                                else if (oldOp.internalEndMs > 0L) oldOp.internalEndMs else Long.MAX_VALUE
+                            val length = minOf((end - actualStart).coerceAtLeast(100L), (sourceEnd - internalStart).coerceAtLeast(0L))
+                            if (length > 0L) viewModel.updateOperation(oldOp.copy(
+                                startTimeMs = actualStart, endTimeMs = actualStart + length,
+                                internalStartMs = internalStart, internalEndMs = internalStart + length
+                            ))
                         }
                     }
                     onTrimAdjustingWithDelta = { start, end, deltaStart, deltaEnd ->
