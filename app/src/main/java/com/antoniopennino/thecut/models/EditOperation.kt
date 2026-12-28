@@ -318,10 +318,15 @@ sealed class EditOperation : Serializable {
         val ducking: Boolean = false,
         val fadeInDurationMs: Long = 0L,
         val fadeOutDurationMs: Long = 0L,
-        val id: String = System.nanoTime().toString()
+        val id: String = System.nanoTime().toString(),
+        val normalizeAudio: Boolean? = null,
+        val reduceNoise: Boolean? = null,
+        val bassDb: Float? = null,
+        val midDb: Float? = null,
+        val trebleDb: Float? = null
     ) : EditOperation() {
         init {
-            require(volume in 0f..2f) { "Volume must be in 0.0..2.0" }
+            require(volume in 0f..3f) { "Volume must be in 0.0..3.0" }
             require(internalStartMs >= 0) { "Internal start time cannot be negative" }
         }
     }

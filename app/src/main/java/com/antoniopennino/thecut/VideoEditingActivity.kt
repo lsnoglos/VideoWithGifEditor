@@ -360,6 +360,11 @@ class VideoEditingActivity : AppCompatActivity() {
     
     private var audioPreviewPlayer: android.media.MediaPlayer? = null
     private val timelineAudioPlayers = mutableMapOf<String, Pair<Uri, ExoPlayer>>()
+    private val timelineAudioGain = mutableMapOf<String, Pair<Int, android.media.audiofx.LoudnessEnhancer>>()
+    private val timelineAudioGainUnavailable = mutableSetOf<String>()
+    private val timelineAudioGainValue = mutableMapOf<String, Int>()
+    private var audioEditSnapshot: EditOperation.AddBackgroundAudio? = null
+    private val audioEditSplitIds = mutableSetOf<String>()
     private var sequenceSourceSignature: Int? = null
     private var discardAutosave = false
     private var pendingProjectRatio: String? = null
@@ -1823,9 +1828,12 @@ class VideoEditingActivity : AppCompatActivity() {
         audioEditingToolbar = try {
             findViewById<View>(R.id.audioEditingToolbar)?.also { toolbar ->
                 toolbar.findViewById<ImageButton>(R.id.btnAudioDone)?.setBounceClickListener {
+                    audioEditSnapshot = null
+                    audioEditSplitIds.clear()
                     exitAudioEditingMode()
                 }
                 toolbar.findViewById<ImageButton>(R.id.btnAudioCancel)?.setBounceClickListener {
+                    cancelAudioEdits()
                     exitAudioEditingMode()
                 }
                 toolbar.findViewById<ImageButton>(R.id.btnAudioDelete)?.setBounceClickListener {
@@ -1841,6 +1849,8 @@ class VideoEditingActivity : AppCompatActivity() {
                         .setNegativeButton("Cancel", null)
                         .show()
                 }
+                toolbar.findViewById<ImageButton>(R.id.btnAudioSplit)?.setBounceClickListener { splitSelectedAudio() }
+                toolbar.findViewById<ImageButton>(R.id.btnAudioEnhance)?.setBounceClickListener { showAudioEnhancementDialog() }
                 toolbar.findViewById<ImageButton>(R.id.btnAudioBeats)?.setBounceClickListener {
                     val id = viewModel.selectedOperationId.value ?: return@setBounceClickListener
                     val project = viewModel.project.value ?: return@setBounceClickListener
@@ -1888,9 +1898,9 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
                 val volumeSlider = toolbar.findViewById<com.google.android.material.slider.Slider>(R.id.audioVolumeSlider)
                 val tvVolumeValue = toolbar.findViewById<TextView>(R.id.tvAudioVolumeValue)
-                volumeSlider?.addOnChangeListener { _, value, _ ->
+                volumeSlider?.addOnChangeListener { _, value, fromUser ->
                     tvVolumeValue?.text = "${(value * 100).toInt()}%"
-                    viewModel.selectedOperationId.value?.let { id ->
+                    if (fromUser) viewModel.selectedOperationId.value?.let { id ->
                         val project = viewModel.project.value ?: return@addOnChangeListener
                         val op = project.operations.find { it is com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio && it.id == id } as? com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio
                         if (op != null) {
@@ -1910,7 +1920,8 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (op != null) {
                             viewModel.updateOperation(op.copy(
                                 internalStartMs = startMs,
-                                internalEndMs = endMs
+                                internalEndMs = endMs,
+                                endTimeMs = ((op.startTimeMs ?: 0L) + endMs - startMs).coerceAtMost(getTotalSequenceDuration())
                             ))
                         }
                     }
@@ -3570,13 +3581,15 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun enterAudioEditingMode(op: com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio) {
         closeActiveEditingModes()
+        audioEditSnapshot = op
+        audioEditSplitIds.clear()
         selectedVideoIndex = null
         audioEditingToolbar?.visibility = View.VISIBLE
         editingControlsWrapper.visibility = View.GONE
         audioEditingToolbar?.let { toolbar ->
             val slider = toolbar.findViewById<com.google.android.material.slider.Slider>(R.id.audioVolumeSlider)
             val tvValue = toolbar.findViewById<TextView>(R.id.tvAudioVolumeValue)
-            slider?.value = op.volume.coerceIn(0f, 2f)
+            slider?.value = op.volume.coerceIn(0f, 3f)
             tvValue?.text = "${(op.volume * 100).toInt()}%"
             
             val btnBeats = toolbar.findViewById<ImageButton>(R.id.btnAudioBeats)
@@ -3635,6 +3648,91 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::player.isInitialized && player.isPlaying) {
             player.pause()
         }
+    }
+
+    private fun cancelAudioEdits() {
+        val original = audioEditSnapshot ?: return
+        val createdIds = audioEditSplitIds.toSet()
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Cancelar cambios de audio") { ops ->
+            ops.filterNot { it is EditOperation.AddBackgroundAudio && it.id in createdIds }
+                .map { if (it is EditOperation.AddBackgroundAudio && it.id == original.id) original else it }
+        })
+        audioEditSnapshot = null
+        audioEditSplitIds.clear()
+    }
+
+    private fun splitSelectedAudio() {
+        val id = viewModel.selectedOperationId.value ?: return
+        val op = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id } ?: return
+        val start = op.startTimeMs ?: 0L
+        val sourceEnd = if (op.internalEndMs > 0L) op.internalEndMs else op.originalDurationMs
+        val end = minOf(op.endTimeMs ?: getTotalSequenceDuration(), start + (sourceEnd - op.internalStartMs))
+        val at = getGlobalPosition()
+        if (at <= start + 50L || at >= end - 50L) {
+            Toast.makeText(this, "Ubica el cursor dentro del audio para dividirlo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sourceSplit = op.internalStartMs + at - start
+        val nextId = java.util.UUID.randomUUID().toString()
+        val left = op.copy(endTimeMs = at, internalEndMs = sourceSplit)
+        val right = op.copy(id = nextId, startTimeMs = at, endTimeMs = end, internalStartMs = sourceSplit)
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Dividir audio") { ops ->
+            val result = ops.toMutableList()
+            val pos = result.indexOfFirst { it is EditOperation.AddBackgroundAudio && it.id == id }
+            if (pos >= 0) {
+                result[pos] = left
+                result.add(pos + 1, right)
+            }
+            result
+        })
+        audioEditSplitIds.add(nextId)
+        Toast.makeText(this, "Audio dividido", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showAudioEnhancementDialog() {
+        val id = viewModel.selectedOperationId.value ?: return
+        val op = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id } ?: return
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val normalization = android.widget.CheckBox(this).apply {
+            text = "Normalizar volumen"; isChecked = op.normalizeAudio == true
+        }
+        val noise = android.widget.CheckBox(this).apply {
+            text = "Reducir ruido"; isChecked = op.reduceNoise == true
+        }
+        container.addView(normalization)
+        container.addView(noise)
+        fun band(name: String, initial: Float): android.widget.SeekBar {
+            val label = TextView(this)
+            val seek = android.widget.SeekBar(this).apply { max = 24; progress = (initial.toInt() + 12).coerceIn(0, 24) }
+            fun refresh() { label.text = "$name: ${seek.progress - 12} dB" }
+            seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: android.widget.SeekBar?, value: Int, fromUser: Boolean) { refresh() }
+                override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
+            })
+            refresh()
+            container.addView(label)
+            container.addView(seek)
+            return seek
+        }
+        val bass = band("Bajos", op.bassDb ?: 0f)
+        val mid = band("Medios", op.midDb ?: 0f)
+        val treble = band("Agudos", op.trebleDb ?: 0f)
+        container.addView(TextView(this).apply { text = "Los efectos se aplican al exportar el video." })
+        MaterialAlertDialogBuilder(this).setTitle("Mejorar audio").setView(container)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aplicar") { _, _ ->
+                val current = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id }
+                if (current != null) viewModel.updateOperation(current.copy(
+                    normalizeAudio = normalization.isChecked, reduceNoise = noise.isChecked,
+                    bassDb = (bass.progress - 12).toFloat(), midDb = (mid.progress - 12).toFloat(),
+                    trebleDb = (treble.progress - 12).toFloat()
+                ))
+            }.show()
     }
 
     private fun exitAudioEditingMode() {
@@ -4315,48 +4413,59 @@ class VideoEditingActivity : AppCompatActivity() {
         exitVideoEditingMode()
     }
 
-    private fun extractAudioFromSegment(index: Int, item: com.antoniopennino.thecut.models.EditOperation.MergeItem) {
+    private fun extractAudioFromSegment(index: Int, item: EditOperation.MergeItem) {
         lifecycleScope.launch {
-            showLoading("Extracting audio...")
-            val ffmpegEngine = com.antoniopennino.thecut.services.FFmpegRenderEngine(this@VideoEditingActivity)
-            
-            // Generate a unique output file path
-            val outputFileName = "extracted_audio_${System.currentTimeMillis()}.m4a"
-            val outputFilePath = File(cacheDir, outputFileName).absolutePath
-            val sourceFilePath = item.uri.path ?: item.uri.toString()
-
-            val result = withContext(Dispatchers.IO) {
-                ffmpegEngine.extractAudio(sourceFilePath, outputFilePath)
+            if ((item.speed != 1f || item.isReversed) && item.proxyUri == null) {
+                Toast.makeText(this@VideoEditingActivity, "Espera a que termine de procesarse el clip antes de extraer el audio", Toast.LENGTH_LONG).show()
+                return@launch
             }
-
+            showLoading("Extrayendo audio...")
+            val engine = com.antoniopennino.thecut.services.FFmpegRenderEngine(this@VideoEditingActivity)
+            val outputDir = File(filesDir, "nglv_media").apply { mkdirs() }
+            val output = File(outputDir, "audio_extraido_${java.util.UUID.randomUUID()}.m4a")
+            val source = item.proxyUri ?: item.uri
+            val sourcePath = if (source.scheme == "content") withContext(Dispatchers.IO) {
+                copyContentUriToTempFile(source, "audio_source", ".mp4")?.absolutePath
+            } else source.path
+            if (sourcePath == null) {
+                hideLoading()
+                Toast.makeText(this@VideoEditingActivity, "No se pudo abrir el video", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val result = withContext(Dispatchers.IO) { engine.extractAudio(sourcePath, output.absolutePath) }
             hideLoading()
-
-            if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success) {
-                val sequenceItems = getSequenceItems()
-                var clipStartGlobal = 0L
-                for (i in 0 until index) {
-                    clipStartGlobal += sequenceItems[i].trimmedDurationMs
+            if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success && output.exists() && output.length() > 0) {
+                val sequence = getSequenceItems()
+                if (index !in sequence.indices || sequence[index].uri != item.uri) {
+                    output.delete()
+                    Toast.makeText(this@VideoEditingActivity, "El clip cambió; vuelve a extraer el audio", Toast.LENGTH_LONG).show()
+                    return@launch
                 }
-                val clipEndGlobal = clipStartGlobal + item.trimmedDurationMs
-
-                val tempUri = Uri.fromFile(File(outputFilePath))
-                viewModel.addOperation(
-                    com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio(
-                        audioUri = tempUri,
-                        internalStartMs = item.trimStartMs,
-                        internalEndMs = item.trimEndMs,
-                        startTimeMs = clipStartGlobal,
-                        endTimeMs = clipEndGlobal,
-                        originalDurationMs = item.durationMs,
-                        extractedFromSegmentIndex = index
-                    )
+                val clipStart = sequence.take(index).sumOf { it.trimmedDurationMs }
+                val extracted = EditOperation.AddBackgroundAudio(
+                    audioUri = Uri.fromFile(output),
+                    internalStartMs = if (item.proxyUri != null) 0L else item.trimStartMs,
+                    internalEndMs = if (item.proxyUri != null) item.trimmedDurationMs else item.trimEndMs,
+                    startTimeMs = clipStart, endTimeMs = clipStart + item.trimmedDurationMs,
+                    originalDurationMs = if (item.proxyUri != null) item.trimmedDurationMs else item.durationMs,
+                    extractedFromSegmentIndex = index
                 )
-                Toast.makeText(this@VideoEditingActivity, R.string.toast_audio_extracted_to_new_layer, Toast.LENGTH_SHORT).show()
-            } else if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Failure) {
-                Toast.makeText(this@VideoEditingActivity, R.string.toast_failed_to_extract_audio, Toast.LENGTH_SHORT).show()
-                Log.e(TAG, "Audio extraction failed: ${result.error}")
+                viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Separar audio") { ops ->
+                    val resultOps = ops.toMutableList()
+                    val muteIndex = resultOps.indexOfFirst { it is EditOperation.MuteClip && it.index == index }
+                    if (muteIndex >= 0) {
+                        resultOps[muteIndex] = (resultOps[muteIndex] as EditOperation.MuteClip).copy(isMuted = true)
+                    } else {
+                        resultOps.add(EditOperation.MuteClip(index, true))
+                    }
+                    resultOps.add(extracted)
+                    resultOps
+                })
+                Toast.makeText(this@VideoEditingActivity, "Audio separado en una nueva capa", Toast.LENGTH_SHORT).show()
+            } else {
+                output.delete()
+                Toast.makeText(this@VideoEditingActivity, "El video no tiene audio compatible o no se pudo extraer", Toast.LENGTH_LONG).show()
             }
-            
             selectedVideoIndex = null
             exitVideoEditingMode()
         }
@@ -5850,6 +5959,9 @@ class VideoEditingActivity : AppCompatActivity() {
         while (iterator.hasNext()) {
             val entry = iterator.next()
             if (entry.key !in activeIds || ops.none { it.id == entry.key && it.audioUri == entry.value.first }) {
+                timelineAudioGain.remove(entry.key)?.second?.release()
+                timelineAudioGainUnavailable.remove(entry.key)
+                timelineAudioGainValue.remove(entry.key)
                 entry.value.second.release()
                 iterator.remove()
             }
@@ -5883,7 +5995,30 @@ class VideoEditingActivity : AppCompatActivity() {
                 (offset.toFloat() / op.fadeInDurationMs).coerceIn(0f, 1f) else 1f
             val fadeOut = if (op.fadeOutDurationMs > 0L)
                 ((end - globalMs).toFloat() / op.fadeOutDurationMs).coerceIn(0f, 1f) else 1f
-            audio.volume = if (player.volume == 0f) 0f else (op.volume * fadeIn * fadeOut).coerceIn(0f, 1f)
+            val session = audio.audioSessionId
+            if (op.volume > 1f && session > 0 && timelineAudioGain[op.id]?.first != session &&
+                op.id !in timelineAudioGainUnavailable) {
+                timelineAudioGain.remove(op.id)?.second?.release()
+                timelineAudioGainValue.remove(op.id)
+                try {
+                    val gain = android.media.audiofx.LoudnessEnhancer(session)
+                    gain.enabled = true
+                    timelineAudioGain[op.id] = session to gain
+                } catch (e: Exception) {
+                    timelineAudioGainUnavailable.add(op.id)
+                    Log.w(TAG, "Amplificador no disponible", e)
+                }
+            }
+            timelineAudioGain[op.id]?.second?.let { gain ->
+                val mb = if (op.volume > 1f) (2000.0 * kotlin.math.log10(op.volume.toDouble())).toInt() else 0
+                if (timelineAudioGainValue[op.id] != mb) {
+                    try {
+                        gain.setTargetGain(mb)
+                        timelineAudioGainValue[op.id] = mb
+                    } catch (e: Exception) { Log.w(TAG, "No se pudo ajustar el volumen", e) }
+                }
+            }
+            audio.volume = if (player.volume == 0f) 0f else (op.volume.coerceAtMost(1f) * fadeIn * fadeOut).coerceIn(0f, 1f)
             audio.playWhenReady = true
         }
     }
@@ -7342,6 +7477,10 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::fullscreenController.isInitialized) {
             fullscreenController.destroy()
         }
+        timelineAudioGain.values.forEach { it.second.release() }
+        timelineAudioGain.clear()
+        timelineAudioGainUnavailable.clear()
+        timelineAudioGainValue.clear()
         timelineAudioPlayers.values.forEach { it.second.release() }
         timelineAudioPlayers.clear()
         super.onDestroy()

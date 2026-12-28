@@ -29,7 +29,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:valueFrom="0.0"
-            android:valueTo="2.0"
+            android:valueTo="3.0"
             android:value="1.0"
             app:thumbColor="@color/colorPrimary"
             app:trackColorActive="@color/colorPrimary" />
@@ -100,8 +100,9 @@
     </LinearLayout>
 
     <!-- Toolbar Row -->
+    <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:fillViewport="true" android:scrollbars="none">
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:orientation="horizontal"
@@ -113,9 +114,8 @@
 
         <!-- Cancel -->
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
@@ -137,11 +137,44 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
+        <!-- Done -->
+        <LinearLayout
+            android:layout_width="64dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnAudioDone"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_check_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/colorPrimary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Guardar"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/colorPrimary"/>
+        </LinearLayout>
+
+
+        <LinearLayout android:layout_width="64dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/btnAudioSplit" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_cut_24" android:padding="8dp" android:scaleType="fitCenter" app:tint="@color/colorPrimary" android:contentDescription="Dividir" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Dividir" android:textSize="11sp" android:textColor="@color/toolTextInactive" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="64dp" android:layout_height="wrap_content" android:orientation="vertical" android:gravity="center">
+            <ImageButton android:id="@+id/btnAudioEnhance" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/tool_button_inactive" android:src="@drawable/ic_audio_24" android:padding="8dp" android:scaleType="fitCenter" app:tint="@color/colorPrimary" android:contentDescription="Mejorar" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Mejorar" android:textSize="11sp" android:textColor="@color/toolTextInactive" />
+        </LinearLayout>
         <!-- Beats -->
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
@@ -165,9 +198,8 @@
 
         <!-- Ducking -->
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
@@ -191,9 +223,8 @@
 
         <!-- Fade -->
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
@@ -217,9 +248,8 @@
 
         <!-- Delete -->
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="64dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
@@ -241,32 +271,8 @@
                 android:textColor="@color/accentRose"/>
         </LinearLayout>
 
-        <!-- Done -->
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnAudioDone"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_check_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/colorPrimary" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/done"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/colorPrimary"/>
-        </LinearLayout>
 
     </LinearLayout>
 
+    </HorizontalScrollView>
 </LinearLayout>

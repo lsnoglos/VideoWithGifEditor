@@ -460,7 +460,7 @@ class FFmpegRenderEngine(private val context: Context) {
         outputFilePath: String
     ): RenderResult {
         // -vn disables video stream, -acodec copy copies the audio stream.
-        val command = "-y -i \"$sourceFilePath\" -vn -acodec copy \"$outputFilePath\""
+        val command = "-y -i \"$sourceFilePath\" -map 0:a:0 -vn -c:a aac -b:a 192k \"$outputFilePath\""
         return executeCommand(command)
     }
 

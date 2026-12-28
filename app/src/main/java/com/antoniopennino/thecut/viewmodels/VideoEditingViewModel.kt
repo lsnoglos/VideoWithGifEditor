@@ -1243,6 +1243,11 @@ class VideoEditingViewModel : ViewModel() {
                     if (delayMs > 0) {
                         filters.add("adelay=$delayMs|$delayMs")
                     }
+                    if (audioOp.reduceNoise == true) filters.add("afftdn=nf=-25")
+                    if (audioOp.normalizeAudio == true) filters.add("dynaudnorm")
+                    if ((audioOp.bassDb ?: 0f) != 0f) filters.add("bass=g=${audioOp.bassDb}:f=150")
+                    if ((audioOp.midDb ?: 0f) != 0f) filters.add("equalizer=f=1000:t=q:w=1:g=${audioOp.midDb}")
+                    if ((audioOp.trebleDb ?: 0f) != 0f) filters.add("treble=g=${audioOp.trebleDb}:f=5000")
                     if (audioOp.volume != 1.0f) {
                         filters.add("volume=${audioOp.volume}")
                     }
@@ -1282,7 +1287,7 @@ class VideoEditingViewModel : ViewModel() {
                     
                     mixInputLabels[0] = mainAudioRef
                     val allInputs = mixInputLabels.joinToString("")
-                    filterParts.add("${allInputs}amix=inputs=${mixInputLabels.size}:duration=longest[outa]")
+                    filterParts.add("${allInputs}amix=inputs=${mixInputLabels.size}:duration=longest:normalize=0[outa]")
                     currentAudioLabel = "[outa]"
                 } else {
                     filterParts.add("${mixInputLabels[0]}anullsink")
@@ -1293,7 +1298,7 @@ class VideoEditingViewModel : ViewModel() {
                         currentAudioLabel = "[outa]"
                     } else {
                         val allBg = mixInputLabels.joinToString("")
-                        filterParts.add("${allBg}amix=inputs=${mixInputLabels.size}:duration=longest[outa]")
+                        filterParts.add("${allBg}amix=inputs=${mixInputLabels.size}:duration=longest:normalize=0[outa]")
                         currentAudioLabel = "[outa]"
                     }
                 }
@@ -1469,6 +1474,11 @@ class VideoEditingViewModel : ViewModel() {
                     filters.add("adelay=$delayMs|$delayMs")
                 }
                 
+                    if (audioOp.reduceNoise == true) filters.add("afftdn=nf=-25")
+                    if (audioOp.normalizeAudio == true) filters.add("dynaudnorm")
+                    if ((audioOp.bassDb ?: 0f) != 0f) filters.add("bass=g=${audioOp.bassDb}:f=150")
+                    if ((audioOp.midDb ?: 0f) != 0f) filters.add("equalizer=f=1000:t=q:w=1:g=${audioOp.midDb}")
+                    if ((audioOp.trebleDb ?: 0f) != 0f) filters.add("treble=g=${audioOp.trebleDb}:f=5000")
                 if (audioOp.volume != 1.0f) {
                     filters.add("volume=${audioOp.volume}")
                 }
@@ -1508,7 +1518,7 @@ class VideoEditingViewModel : ViewModel() {
 
                 val allInputs = mainAudioRef + mixInputLabels.joinToString("")
                 val totalInputs = 1 + mixInputLabels.size
-                filterComplexParts.add("${allInputs}amix=inputs=$totalInputs:duration=longest[outa]")
+                filterComplexParts.add("${allInputs}amix=inputs=$totalInputs:duration=longest:normalize=0[outa]")
                 finalAudioLabel = "[outa]"
             } else {
                 if (mixInputLabels.size == 1) {
@@ -1517,7 +1527,7 @@ class VideoEditingViewModel : ViewModel() {
                     finalAudioLabel = "[outa]"
                 } else {
                     val allBg = mixInputLabels.joinToString("")
-                    filterComplexParts.add("${allBg}amix=inputs=${mixInputLabels.size}:duration=longest[outa]")
+                    filterComplexParts.add("${allBg}amix=inputs=${mixInputLabels.size}:duration=longest:normalize=0[outa]")
                     finalAudioLabel = "[outa]"
                 }
             }
