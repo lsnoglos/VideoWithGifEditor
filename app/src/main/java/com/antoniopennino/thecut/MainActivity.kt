@@ -585,7 +585,7 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun showNewProjectSettings() {
-        val ratios = arrayOf("Original", "9:16", "16:9", "1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "21:9", "9:21")
+        val ratios = (listOf("Original") + com.antoniopennino.thecut.models.EditOperation.Crop.presets).toTypedArray()
         val heights = arrayOf("720 px", "1080 px")
         val frameRates = arrayOf("30 fps", "24 fps", "60 fps")
         val layout = android.widget.LinearLayout(this).apply {
@@ -677,26 +677,18 @@ class MainActivity : AppCompatActivity() {
             initialMediaType = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet.MediaType.VIDEO
             showCategoryTabs = true
             showAudioTab = false
-            onMediaSelectedListener = { uri ->
-                try {
-                    val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    contentResolver.takePersistableUriPermission(uri, takeFlags)
-                } catch (e: Exception) {
-                    Log.d("VideoSelection", "Could not take persistable permission: ${e.message}")
-                }
-                navigateToEditingScreen(uri)
-            }
-            onBrowseSystemFoldersRequested = {
-                selectVideoLauncher.launch(arrayOf("video/*", "image/*"))
+            onSequenceSelected = { ordered ->
+                navigateToEditingScreen(ordered.first(),ordered.drop(1))
             }
         }
         picker.show(supportFragmentManager, "MediaPickerBottomSheet")
     }
 
-    private fun navigateToEditingScreen(videoUri: Uri) {
+    private fun navigateToEditingScreen(videoUri: Uri, rest: List<Uri> = emptyList()) {
         Log.d("Navigation", "Navigating to editing screen with URI: $videoUri")
         val intent = Intent(this, VideoEditingActivity::class.java).apply {
             putExtra("VIDEO_URI", videoUri)
+            if (rest.isNotEmpty()) putStringArrayListExtra("SEQUENCE_TAIL",ArrayList(rest.map { it.toString() }))
             newProjectSettings?.let { (ratio, height, fps) ->
                 putExtra("NEW_RATIO", ratio)
                 putExtra("NEW_HEIGHT", height)

@@ -65,8 +65,11 @@ sealed class EditOperation : Serializable {
         val hFraction: Float = 1f,
         val id: String = System.nanoTime().toString()
     ) : EditOperation() {
+        companion object {
+            val presets = listOf("9:16", "16:9", "1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "21:9", "9:21")
+        }
         init {
-            require(aspectRatio in listOf("16:9", "9:16", "1:1", "Custom")) { 
+            require(aspectRatio == "Custom" || aspectRatio in presets) {
                 "Unsupported aspect ratio: $aspectRatio" 
             }
         }

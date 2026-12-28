@@ -2807,7 +2807,7 @@ class VideoEditingActivity : AppCompatActivity() {
             ?.lastOrNull()
 
         val bounds = gestureBounds ?: when (aspectRatio) {
-            "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4", "2:3", "3:2", "21:9", "9:21" -> {
+            in EditOperation.Crop.presets -> {
                 if (cropOp != null && (cropOp.xFraction > 0f || cropOp.yFraction > 0f || cropOp.wFraction < 1f || cropOp.hFraction < 1f)) {
                     android.graphics.RectF(
                         cropOp.xFraction,
@@ -4959,26 +4959,7 @@ class VideoEditingActivity : AppCompatActivity() {
             initialMediaType = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet.MediaType.VIDEO
             showCategoryTabs = true
             showAudioTab = false
-            onMediaSelectedListener = { uri ->
-                processMergeVideoUris(listOf(uri))
-            }
-            onBrowseSystemFoldersRequested = {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "image/*"))
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                }
-                try {
-                    startActivityForResult(Intent.createChooser(intent, "Select Media"), PICK_VIDEO_REQUEST)
-                } catch (e: android.content.ActivityNotFoundException) {
-                    try {
-                        startActivityForResult(intent, PICK_VIDEO_REQUEST)
-                    } catch (e2: android.content.ActivityNotFoundException) {
-                        Toast.makeText(this@VideoEditingActivity, R.string.str_toast_no_app_found, Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            onSequenceSelected = { ordered -> processMergeVideoUris(ordered) }
         }
         picker.show(supportFragmentManager, "MediaPickerBottomSheet")
     }
@@ -5056,7 +5037,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleMainSelectedVideo(uri: Uri) {
+    private fun handleMainSelectedVideo(uri: Uri, rest: List<Uri> = emptyList()) {
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } catch (e: Exception) {
@@ -5087,7 +5068,7 @@ class VideoEditingActivity : AppCompatActivity() {
             }
             
             viewModel.initializeProject(uri, videoFileName)
-            initializeVideoData()
+            initializeVideoData(rest)
         }
     }
 
@@ -5096,17 +5077,7 @@ class VideoEditingActivity : AppCompatActivity() {
             initialMediaType = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet.MediaType.VIDEO
             showCategoryTabs = true
             showAudioTab = false
-            onMediaSelectedListener = { uri ->
-                handleMainSelectedVideo(uri)
-            }
-            onBrowseSystemFoldersRequested = {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "image/*"))
-                }
-                mainFilePickerLauncher.launch(intent)
-            }
+            onSequenceSelected = { ordered -> handleMainSelectedVideo(ordered.first(),ordered.drop(1)) }
         }
         picker.show(supportFragmentManager, "MediaPickerBottomSheet")
     }
@@ -5661,15 +5632,17 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
             })
 
-            initializeVideoData()
             if (projectUri == null) {
                 val displayName = videoUri!!.lastPathSegment ?: "video"
                 viewModel.initializeProject(videoUri!!, displayName)
                 if (intent.hasExtra("NEW_FPS")) {
                     viewModel.setExportSettings(intent.getIntExtra("NEW_HEIGHT", 720), intent.getIntExtra("NEW_FPS", 30), false)
-                    pendingProjectRatio = intent.getStringExtra("NEW_RATIO")?.takeUnless { it == "Original" }
+                    pendingProjectRatio = intent.getStringExtra("NEW_RATIO")?.takeIf { it in EditOperation.Crop.presets }
                 }
             }
+            val tail = intent.getStringArrayListExtra("SEQUENCE_TAIL").orEmpty().map { Uri.parse(it) }
+            intent.removeExtra("SEQUENCE_TAIL")
+            initializeVideoData(tail)
         }
     }
 
@@ -6152,7 +6125,7 @@ class VideoEditingActivity : AppCompatActivity() {
                lower.endsWith(".heic") || lower.endsWith(".heif")
     }
 
-    private fun initializeVideoData() {
+    private fun initializeVideoData(rest: List<Uri> = emptyList()) {
         lifecycleScope.launch {
             try {
                 val originalUri = videoUri ?: return@launch
@@ -6237,6 +6210,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         finish()
                     }
                 }
+                if (!isFinishing && rest.isNotEmpty()) processMergeVideoUris(rest)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

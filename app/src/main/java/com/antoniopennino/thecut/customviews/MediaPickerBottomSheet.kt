@@ -55,6 +55,17 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
     var initialMediaType: MediaType = MediaType.VIDEO
     var showCategoryTabs: Boolean = false
     var showAudioTab: Boolean = true
+    var onSequenceSelected: ((List<Uri>) -> Unit)? = null
+    private var tray: SelectionTray? = null
+    private val documents = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { uri ->
+            runCatching { requireContext().contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+        tray?.add(uris)
+    }
+    private fun browseSequence() {
+        documents.launch(arrayOf("image/*","video/*"))
+    }
     var onMediaSelectedListener: ((Uri) -> Unit)? = null
     var onBrowseSystemFoldersRequested: (() -> Unit)? = null
 
@@ -130,18 +141,35 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
         updateLayoutManagerForType(currentMediaType)
 
         adapter = MediaAdapter(displayedItems) { selectedItem ->
-            onMediaSelectedListener?.invoke(selectedItem.uri)
-            dismiss()
+            val selection = tray
+            if (selection != null) selection.toggle(selectedItem.uri)
+            else {
+                onMediaSelectedListener?.invoke(selectedItem.uri)
+                dismiss()
+            }
         }
         rvMediaGrid.adapter = adapter
+        onSequenceSelected?.let { submit ->
+            tray = SelectionTray(view as android.widget.LinearLayout, viewLifecycleOwner, ::browseSequence, { ordered ->
+                submit(ordered)
+                dismiss()
+            }) {
+                for (i in 0 until rvMediaGrid.childCount) {
+                    val holder = rvMediaGrid.getChildViewHolder(rvMediaGrid.getChildAt(i)) as? MediaViewHolder
+                    holder?.refreshNumber()
+                }
+            }
+        }
 
         btnGrantPermission.setOnClickListener {
             requestStoragePermissions()
         }
 
         btnSystemPickerFallback.setOnClickListener {
-            dismiss()
-            onBrowseSystemFoldersRequested?.invoke()
+            if (tray != null) browseSequence() else {
+                dismiss()
+                onBrowseSystemFoldersRequested?.invoke()
+            }
         }
 
         when (currentMediaType) {
@@ -287,6 +315,7 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
         }
     }
 
+    private var loadJob: kotlinx.coroutines.Job? = null
     private fun loadMedia(type: MediaType) {
         pbLoading.visibility = View.VISIBLE
         layoutEmptyContainer.visibility = View.GONE
@@ -295,9 +324,11 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
         albumBuckets.clear()
         adapter?.notifyDataSetChanged()
 
-        lifecycleScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
             val items = queryMediaStoreMedia(type)
             withContext(Dispatchers.Main) {
+                if (currentMediaType != type || view == null) return@withContext
                 pbLoading.visibility = View.GONE
                 allFetchedItems.addAll(items)
 
@@ -498,8 +529,24 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
         val tvAudioSubTitle: TextView = itemView.findViewById(R.id.tvAudioSubTitle)
         val tvAudioDuration: TextView = itemView.findViewById(R.id.tvAudioDuration)
 
+        private val number = TextView(itemView.context).apply {
+            val size = (30 * resources.displayMetrics.density).toInt()
+            gravity = android.view.Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundResource(R.drawable.bg_pill_accent)
+            (layoutGridContainer as android.widget.FrameLayout).addView(this,
+                android.widget.FrameLayout.LayoutParams(size,size,android.view.Gravity.TOP or android.view.Gravity.END))
+        }
+        private var bound: Uri? = null
+        fun refreshNumber() {
+            val n = bound?.let { tray?.number(it) } ?: 0
+            number.visibility = if (n == 0) View.GONE else View.VISIBLE
+            number.text = n.toString()
+        }
         fun bind(item: MediaModel, onItemClick: (MediaModel) -> Unit) {
-            itemView.tag = item.id
+            bound = item.uri
+            refreshNumber()
+            itemView.tag = item.uri
 
             if (item.type == MediaType.AUDIO) {
                 layoutGridContainer.visibility = View.GONE
@@ -513,7 +560,7 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val albumArt = loadAudioAlbumArt(item)
                     withContext(Dispatchers.Main) {
-                        if (itemView.tag == item.id) {
+                        if (itemView.tag == item.uri) {
                             if (albumArt != null) {
                                 ivAudioCover.setImageBitmap(albumArt)
                                 ivAudioCover.setPadding(0, 0, 0, 0)
@@ -544,7 +591,7 @@ class MediaPickerBottomSheet : BottomSheetDialogFragment() {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val bitmap = loadThumbnail(item)
                     withContext(Dispatchers.Main) {
-                        if (itemView.tag == item.id) {
+                        if (itemView.tag == item.uri) {
                             if (bitmap != null) {
                                 ivThumbnail.setImageBitmap(bitmap)
                             } else {
