@@ -25,6 +25,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.MotionEvent
 import android.view.Gravity
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -1706,6 +1707,9 @@ class VideoEditingActivity : AppCompatActivity() {
         val item = items.getOrNull(index) ?: return
         player.pause()
         val start = items.take(index).sumOf { it.trimmedDurationMs }
+        if (getGlobalPosition() !in start until (start + item.trimmedDurationMs)) {
+            seekToGlobalPosition(start, force = true)
+        }
         val local = (getGlobalPosition()-start).coerceIn(0L,(item.trimmedDurationMs-1).coerceAtLeast(0L))
         val ops = viewModel.project.value?.operations ?: return
         val crop = ops.filterIsInstance<EditOperation.Crop>().lastOrNull()
@@ -1735,12 +1739,24 @@ class VideoEditingActivity : AppCompatActivity() {
             if (still == null) {
                 android.widget.Toast.makeText(this@VideoEditingActivity,"No se pudo abrir el fotograma",android.widget.Toast.LENGTH_SHORT).show()
             } else if (!isFinishing && !isDestroyed) {
-                ClipFraming(this@VideoEditingActivity,still,ratio,initial).showEditor { frame ->
+                val relative = (still.width.toFloat()/still.height/ratio).coerceAtLeast(0.001f)
+                val displayed = initial ?: defaultClipFrame(relative,image,crop)
+                ClipFraming(this@VideoEditingActivity,still,ratio,displayed).showEditor { frame ->
                     viewModel.setClipFrame(index,frame)
                     syncUiWithPlayer()
                 }
             }
         }
+    }
+
+    private fun defaultClipFrame(ratio: Float, image: Boolean, crop: EditOperation.Crop?): ClipFrame {
+        if (!image && crop != null) {
+            return ClipFrame(-crop.xFraction/crop.wFraction,-crop.yFraction/crop.hFraction,
+                1f/crop.wFraction,1f/crop.hFraction)
+        }
+        val w = minOf(1f,ratio)
+        val h = minOf(1f,1f/ratio)
+        return ClipFrame((1-w)/2,(1-h)/2,w,h)
     }
 
     private var framedPreview = false
@@ -2654,27 +2670,36 @@ class VideoEditingActivity : AppCompatActivity() {
         val insertAt = parent.indexOfChild(canvasContainer) + 1
         parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        var bounds = android.graphics.RectF(0f, 0f, 1f, 1f)
-        var ratioName = "Custom"
+        var index = -1
+        var image = false
+        var ratio = 1f
+        var current = ClipFrame()
+        var saved: ClipFrame? = null
+        var changed = false
+        var dragging = false
         var lastX = 0f
         var lastY = 0f
-        var changed = false
-        val detector = android.view.ScaleGestureDetector(this,
-            object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
-                    if (detector.scaleFactor <= 0f) return false
-                    val shape = bounds.height() / bounds.width()
-                    val maxW = minOf(1f, 1f / shape)
-                    val width = (bounds.width() / detector.scaleFactor).coerceIn(0.04f, maxW)
-                    val height = width * shape
-                    val x = (bounds.centerX() - width / 2f).coerceIn(0f, 1f - width)
-                    val y = (bounds.centerY() - height / 2f).coerceIn(0f, 1f - height)
-                    bounds.set(x, y, x + width, y + height)
-                    changed = true
-                    applyCropPreview(ratioName, android.graphics.RectF(bounds))
-                    return true
-                }
-            })
+        var lastSpan = 0f
+        val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+
+        fun show(f: ClipFrame) {
+            current = f.copy(x=f.x.coerceIn(0.04f-f.w,0.96f),y=f.y.coerceIn(0.04f-f.h,0.96f))
+            changed = true
+            previewFrame(current,image)
+        }
+        val taps = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val fitW = minOf(1f,ratio)
+                val fitH = minOf(1f,1f/ratio)
+                val fill = saved != null && kotlin.math.abs(current.w-fitW)<0.005f &&
+                    kotlin.math.abs(current.h-fitH)<0.005f
+                val w = if (fill) maxOf(1f,ratio) else fitW
+                val h = if (fill) maxOf(1f,1f/ratio) else fitH
+                show(ClipFrame((1-w)/2,(1-h)/2,w,h))
+                return true
+            }
+        })
         touchLayer.setOnTouchListener { _, event ->
             if (cropEditingToolbar?.visibility == View.VISIBLE || isKeyframeEditingMode ||
                 draggableTextOverlay?.visibility == View.VISIBLE ||
@@ -2683,54 +2708,73 @@ class VideoEditingActivity : AppCompatActivity() {
                 findViewById<View>(R.id.handwritingCanvasView)?.visibility == View.VISIBLE) {
                 return@setOnTouchListener false
             }
-            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
-                val x = event.x
-                val y = event.y
-                if (x < canvasContainer.left || x > canvasContainer.right ||
-                    y < canvasContainer.top || y > canvasContainer.bottom) return@setOnTouchListener false
-                val crop = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
-                ratioName = crop?.aspectRatio ?: "Custom"
-                bounds = if (crop != null) android.graphics.RectF(crop.xFraction, crop.yFraction,
-                    crop.xFraction + crop.wFraction, crop.yFraction + crop.hFraction)
-                    else android.graphics.RectF(0f, 0f, 1f, 1f)
-                lastX = x
-                lastY = y
-                changed = false
-                if (::player.isInitialized && player.isPlaying) player.pause()
+            val w = canvasContainer.width.toFloat()
+            val h = canvasContainer.height.toFloat()
+            if (w <= 0 || h <= 0 || !::player.isInitialized) return@setOnTouchListener false
+            val x = event.x-canvasContainer.left
+            val y = event.y-canvasContainer.top
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                if (x !in 0f..w || y !in 0f..h) return@setOnTouchListener false
+                val items = getSequenceItems()
+                var pos = getGlobalPosition()
+                index = items.indexOfFirst {
+                    val hit = pos < it.trimmedDurationMs
+                    pos -= it.trimmedDurationMs
+                    hit
+                }
+                val item = items.getOrNull(index) ?: return@setOnTouchListener false
+                player.pause()
+                image = item.isImage || isImageUri(item.uri)
+                val drawable = photoSequencePreviewImageView?.drawable
+                val video = player.videoSize
+                val sourceRatio = when {
+                    image && drawable != null && drawable.intrinsicHeight > 0 ->
+                        drawable.intrinsicWidth.toFloat()/drawable.intrinsicHeight
+                    !image && video.height > 0 -> video.width*video.pixelWidthHeightRatio/video.height
+                    else -> primaryVideoAspectRatio
+                }
+                ratio = (sourceRatio*h/w).coerceIn(0.05f,20f)
+                val ops = viewModel.project.value?.operations.orEmpty()
+                saved = ops.filterIsInstance<EditOperation.Adjust>().find { it.index == index }?.framing
+                val crop = ops.filterIsInstance<EditOperation.Crop>().lastOrNull()
+                current = saved ?: defaultClipFrame(ratio,image,crop)
+                lastX=x
+                lastY=y
+                dragging=false
+                changed=false
+                lastSpan=0f
             }
-            detector.onTouchEvent(event)
+            taps.onTouchEvent(event)
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    if (event.pointerCount == 1 && !detector.isInProgress) {
-                        val dx = event.x - lastX
-                        val dy = event.y - lastY
-                        val w = bounds.width()
-                        val h = bounds.height()
-                        val x = (bounds.left - dx / canvasContainer.width.coerceAtLeast(1) * w).coerceIn(0f, 1f - w)
-                        val y = (bounds.top - dy / canvasContainer.height.coerceAtLeast(1) * h).coerceIn(0f, 1f - h)
-                        if (kotlin.math.abs(x - bounds.left) > 0.00001f || kotlin.math.abs(y - bounds.top) > 0.00001f) {
-                            bounds.set(x, y, x + w, y + h)
-                            changed = true
-                            applyCropPreview(ratioName, android.graphics.RectF(bounds))
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount >= 2) {
+                        val span = kotlin.math.hypot(event.x-event.getX(1),event.y-event.getY(1)).coerceAtLeast(1f)
+                        val cx = (event.x+event.getX(1))/2-canvasContainer.left
+                        val cy = (event.y+event.getY(1))/2-canvasContainer.top
+                        if (lastSpan > 0f) {
+                            val f = current
+                            val maxZoom = 20f/maxOf(f.w,f.h)
+                            val k = (span/lastSpan).coerceIn(minOf(0.08f/minOf(f.w,f.h),maxZoom),maxZoom)
+                            show(ClipFrame(cx/w-(lastX/w-f.x)*k,cy/h-(lastY/h-f.y)*k,f.w*k,f.h*k))
                         }
-                        lastX = event.x
-                        lastY = event.y
+                        lastSpan=span
+                        lastX=cx
+                        lastY=cy
+                    } else if (dragging || kotlin.math.hypot(x-lastX,y-lastY)>slop) {
+                        dragging=true
+                        show(current.copy(x=current.x+(x-lastX)/w,y=current.y+(y-lastY)/h))
+                        lastX=x
+                        lastY=y
                     }
                 }
-                android.view.MotionEvent.ACTION_POINTER_UP -> {
-                    val remainingIndex = if (event.actionIndex == 0) 1 else 0
-                    if (remainingIndex < event.pointerCount) {
-                        lastX = event.getX(remainingIndex)
-                        lastY = event.getY(remainingIndex)
-                    }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val remaining = if (event.actionIndex == 0) 1 else 0
+                    lastX=event.getX(remaining)-canvasContainer.left
+                    lastY=event.getY(remaining)-canvasContainer.top
+                    lastSpan=0f
                 }
-                android.view.MotionEvent.ACTION_UP -> if (changed) {
-                    viewModel.addCropOperation(ratioName, bounds.left, bounds.top, bounds.width(), bounds.height())
-                }
-                android.view.MotionEvent.ACTION_CANCEL -> {
-                    val current = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
-                    if (current != null) applyCropPreview(current.aspectRatio) else resetCropPreview()
-                }
+                MotionEvent.ACTION_UP -> if (changed && current != saved) viewModel.setClipFrame(index,current)
+                MotionEvent.ACTION_CANCEL -> if (changed) previewFrame(saved,image)
             }
             true
         }
@@ -5773,7 +5817,7 @@ class VideoEditingActivity : AppCompatActivity() {
             for ((index, item) in sequenceItems.withIndex()) {
                 val start = accumulatedStartMs
                 val end = accumulatedStartMs + item.trimmedDurationMs
-                if (currentGlobalPos >= start && currentGlobalPos <= end) {
+                if (currentGlobalPos >= start && (currentGlobalPos < end || index == sequenceItems.lastIndex)) {
                     activeClipIndex = index
                     break
                 }
@@ -6342,7 +6386,11 @@ class VideoEditingActivity : AppCompatActivity() {
                 audio.pause()
                 continue
             }
-            if (!audio.playWhenReady || (kotlin.math.abs(audio.currentPosition - sourceMs) > 750L && audio.playbackState == Player.STATE_READY)) {
+            // A decoder stall at a cut can briefly pause playback. Resume in place
+            // instead of seeking the narration again for a few milliseconds.
+            val drift = kotlin.math.abs(audio.currentPosition - sourceMs)
+            if ((!audio.playWhenReady && (drift > 60L || audio.playbackState == Player.STATE_ENDED)) ||
+                (drift > 750L && audio.playbackState == Player.STATE_READY)) {
                 audio.seekTo(sourceMs.coerceAtLeast(0L))
             }
             val fadeIn = if (op.fadeInDurationMs > 0L)
@@ -6446,7 +6494,18 @@ class VideoEditingActivity : AppCompatActivity() {
                         val clippedSource = com.google.android.exoplayer2.source.ClippingMediaSource(
                             baseVideoSource, clipStartUs, clipEndUs, false, false, true
                         )
-                        if (isClipMuted) {
+                        // Sparse GIF proxies can end before their declared last frame delay.
+                        // Use the planned duration as the first (clock) source, even for old projects.
+                        if (item.uri.lastPathSegment?.startsWith("gif_") == true &&
+                            item.uri.path?.contains("/nglv_media/") == true) {
+                            val videoOnly = com.google.android.exoplayer2.source.FilteringMediaSource(
+                                clippedSource, com.google.android.exoplayer2.C.TRACK_TYPE_VIDEO)
+                            com.google.android.exoplayer2.source.MergingMediaSource(
+                                true, false,
+                                com.google.android.exoplayer2.source.SilenceMediaSource(chunkDurationMs * 1000L),
+                                videoOnly
+                            )
+                        } else if (isClipMuted) {
                             com.google.android.exoplayer2.source.FilteringMediaSource(
                                 clippedSource,
                                 com.google.android.exoplayer2.C.TRACK_TYPE_VIDEO
