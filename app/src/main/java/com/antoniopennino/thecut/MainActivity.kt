@@ -35,6 +35,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var currentTabIndex = 0
+    private var newProjectSettings: Triple<String, Int, Int>? = null
     private val selectVideoLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
             if (uri != null) {
@@ -132,7 +133,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnImport.setBounceClickListener {
             Log.d("ButtonClick", "Launching video selection.")
-            selectVideo()
+            showNewProjectSettings()
         }
 
         binding.btnOpenProject.setBounceClickListener {
@@ -583,6 +584,37 @@ class MainActivity : AppCompatActivity() {
 
 
 
+    private fun showNewProjectSettings() {
+        val ratios = arrayOf("Original", "9:16", "16:9", "1:1", "4:3")
+        val heights = arrayOf("720 px", "1080 px")
+        val frameRates = arrayOf("30 fps", "24 fps", "60 fps")
+        val layout = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        fun addChoice(label: String, choices: Array<String>): android.widget.Spinner {
+            layout.addView(android.widget.TextView(this).apply { text = label })
+            return android.widget.Spinner(this).also { spinner ->
+                spinner.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, choices)
+                layout.addView(spinner)
+            }
+        }
+        val ratio = addChoice("Proporción (recorte centrado)", ratios)
+        val height = addChoice("Altura de exportación", heights)
+        val fps = addChoice("Fotogramas por segundo", frameRates)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Nuevo proyecto")
+            .setView(layout)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Elegir archivo") { _, _ ->
+                newProjectSettings = Triple(ratios[ratio.selectedItemPosition],
+                    if (height.selectedItemPosition == 0) 720 else 1080,
+                    intArrayOf(30, 24, 60)[fps.selectedItemPosition])
+                selectVideo()
+            }.show()
+    }
+
     private fun selectVideo() {
         Log.d("VideoSelection", "Launching video picker.")
         val picker = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet().apply {
@@ -609,9 +641,15 @@ class MainActivity : AppCompatActivity() {
         Log.d("Navigation", "Navigating to editing screen with URI: $videoUri")
         val intent = Intent(this, VideoEditingActivity::class.java).apply {
             putExtra("VIDEO_URI", videoUri)
+            newProjectSettings?.let { (ratio, height, fps) ->
+                putExtra("NEW_RATIO", ratio)
+                putExtra("NEW_HEIGHT", height)
+                putExtra("NEW_FPS", fps)
+            }
             data = videoUri
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        newProjectSettings = null
         startActivity(intent)
     }
 

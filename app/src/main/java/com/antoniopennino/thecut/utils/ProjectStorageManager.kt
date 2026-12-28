@@ -47,6 +47,7 @@ object ProjectStorageManager {
     /**
      * Saves a project recipe automatically with timestamped or named file.
      */
+    @Synchronized
     fun saveProject(context: Context, project: VideoProject, customName: String? = null): File? {
         return try {
             val recipe = EditRecipe.fromVideoProject(project.sourceName, project)
@@ -59,9 +60,12 @@ object ProjectStorageManager {
             // Save to app internal projects dir
             val targetDir = getProjectsDirectory(context)
             val projectFile = File(targetDir, fileName)
-            FileOutputStream(projectFile).use { fos ->
+            val temporaryFile = File(targetDir, ".$fileName.tmp")
+            FileOutputStream(temporaryFile).use { fos ->
                 fos.write(json.toByteArray())
+                fos.fd.sync()
             }
+            check(temporaryFile.renameTo(projectFile)) { "No se pudo guardar el proyecto" }
 
             // Also try to mirror to public directory for user convenience
             try {

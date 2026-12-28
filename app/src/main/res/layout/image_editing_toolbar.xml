@@ -138,6 +138,30 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
+        <!-- Delete -->
+        <LinearLayout
+            android:layout_width="wrap_content" android:minWidth="56dp" android:paddingHorizontal="3dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnImageDelete"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_delete_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/accentRose" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/delete"
+                android:textSize="11sp"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/accentRose"/>
+        </LinearLayout>
         <!-- Duplicate -->
         <LinearLayout
             android:layout_width="wrap_content" android:minWidth="56dp" android:paddingHorizontal="3dp"
@@ -326,30 +350,6 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
-        <!-- Delete -->
-        <LinearLayout
-            android:layout_width="wrap_content" android:minWidth="56dp" android:paddingHorizontal="3dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnImageDelete"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_delete_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/accentRose" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/delete"
-                android:textSize="11sp"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/accentRose"/>
-        </LinearLayout>
         <!-- Done -->
         <LinearLayout
             android:layout_width="wrap_content" android:minWidth="56dp" android:paddingHorizontal="3dp"

@@ -240,7 +240,7 @@ class HandwritingDelegate(
         }
 
         try {
-            val drawingsDir = File(activity.cacheDir, "drawings").apply { mkdirs() }
+            val drawingsDir = File(activity.filesDir, "drawings").apply { mkdirs() }
             val outFile = File(drawingsDir, "handwriting_${System.currentTimeMillis()}.png")
             FileOutputStream(outFile).use { fos ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)

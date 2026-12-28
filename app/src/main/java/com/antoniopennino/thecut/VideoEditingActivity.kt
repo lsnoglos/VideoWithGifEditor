@@ -73,6 +73,7 @@ import com.antoniopennino.thecut.utils.ErrorCode
 
 import com.antoniopennino.thecut.viewmodels.*
 import com.antoniopennino.thecut.viewmodels.VideoEditingViewModel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -358,6 +359,10 @@ class VideoEditingActivity : AppCompatActivity() {
     private var previewFile: File? = null
     
     private var audioPreviewPlayer: android.media.MediaPlayer? = null
+    private val timelineAudioPlayers = mutableMapOf<String, Pair<Uri, ExoPlayer>>()
+    private var sequenceSourceSignature: Int? = null
+    private var discardAutosave = false
+    private var pendingProjectRatio: String? = null
     
     private var isInitialFitDone = false
 
@@ -454,6 +459,21 @@ class VideoEditingActivity : AppCompatActivity() {
             proxyReceiver,
             android.content.IntentFilter(com.antoniopennino.thecut.services.ProxyGenerationService.ACTION_PROXY_GENERATED)
         )
+
+        // Autosave an independent recovery copy after edits settle.
+        lifecycleScope.launch {
+            viewModel.project.collectLatest { project ->
+                kotlinx.coroutines.delay(1500L)
+                if (project != null && project.operations.isNotEmpty() && !discardAutosave &&
+                    ::tempInputFile.isInitialized && tempInputFile.exists()) {
+                    withContext(Dispatchers.IO) {
+                        com.antoniopennino.thecut.utils.ProjectStorageManager.saveProject(
+                            this@VideoEditingActivity, project, "Autoguardado_${project.createdAt}"
+                        )
+                    }
+                }
+            }
+        }
 
         // Register back-press callback to prompt for quit confirmation
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -968,6 +988,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         timelineHorizontalScroll.setOnScrollChangeListener { _, scrollX, _, _, _ ->
             if (!isProgrammaticScroll) {
+                if (::player.isInitialized && player.playWhenReady) player.pause()
                 var targetMs = (scrollX / pixelsPerMs).toLong()
 
                 if (isMagnetEnabled) {
@@ -2512,7 +2533,7 @@ class VideoEditingActivity : AppCompatActivity() {
             ?.lastOrNull()
 
         val bounds = when (aspectRatio) {
-            "16:9", "9:16", "1:1" -> {
+            "16:9", "9:16", "1:1", "4:3" -> {
                 if (cropOp != null && (cropOp.xFraction > 0f || cropOp.yFraction > 0f || cropOp.wFraction < 1f || cropOp.hFraction < 1f)) {
                     android.graphics.RectF(
                         cropOp.xFraction,
@@ -3585,6 +3606,7 @@ class VideoEditingActivity : AppCompatActivity() {
             "16:9" -> 16f / 9f
             "9:16" -> 9f / 16f
             "1:1" -> 1f
+            "4:3" -> 4f / 3f
             else -> return rect
         }
         if (videoRatio > targetRatio) {
@@ -4586,10 +4608,6 @@ class VideoEditingActivity : AppCompatActivity() {
             return
         }
 
-        if (!project.hasOperations()) {
-            exportVideoFile(if (isAnimatedGifUri(videoUri!!) && ::tempInputFile.isInitialized) Uri.fromFile(tempInputFile) else videoUri!!)
-            return
-        }
 
         // Warn but don't block — export will just skip text rendering if font is missing
         if (fontFilePath == null) {
@@ -4866,6 +4884,11 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (isShowingPreview) dismissPreview()
                     }
                     if (state == Player.STATE_READY) {
+                        pendingProjectRatio?.let { ratio ->
+                            pendingProjectRatio = null
+                            val bounds = getPresetCropBounds(ratio)
+                            viewModel.addCropOperation(ratio, bounds.left, bounds.top, bounds.width(), bounds.height())
+                        }
                         isVideoLoaded = true
                         val totalDuration = getTotalSequenceDuration()
                         customVideoSeeker.setVideoDuration(totalDuration)
@@ -4893,6 +4916,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    syncTimelineAudio()
                     if (isPlaying) {
                         startProgressUpdater()
                     } else {
@@ -4929,6 +4953,10 @@ class VideoEditingActivity : AppCompatActivity() {
             if (projectUri == null) {
                 val displayName = videoUri!!.lastPathSegment ?: "video"
                 viewModel.initializeProject(videoUri!!, displayName)
+                if (intent.hasExtra("NEW_FPS")) {
+                    viewModel.setExportSettings(intent.getIntExtra("NEW_HEIGHT", 720), intent.getIntExtra("NEW_FPS", 30), false)
+                    pendingProjectRatio = intent.getStringExtra("NEW_RATIO")?.takeUnless { it == "Original" }
+                }
             }
         }
     }
@@ -5282,6 +5310,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun seekToGlobalPosition(globalPos: Long, force: Boolean = false) {
         if (!::player.isInitialized) return
+        if (!force && player.playWhenReady) player.pause()
         
         val currentTime = System.currentTimeMillis()
         if (!force && (currentTime - lastSeekCallTimeMs) < 60) {
@@ -5324,6 +5353,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private val updateSeekerRunnable = object : Runnable {
         override fun run() {
             if (::player.isInitialized && player.isPlaying) {
+                syncTimelineAudio()
                 syncUiWithPlayer()
                 // 50ms (20fps) is a good balance for smooth seeker movement
                 // without slamming the main thread
@@ -5662,7 +5692,14 @@ class VideoEditingActivity : AppCompatActivity() {
             return
         }
 
-        rebuildPlayerSource(sequenceItems, totalSequenceDuration)
+        // Do not reset the player when only an overlay or audio parameter changes.
+        val muteOps = project.operations.filterIsInstance<EditOperation.MuteClip>()
+        val signature = 31 * sequenceItems.hashCode() + muteOps.hashCode()
+        if (sequenceSourceSignature != signature) {
+            sequenceSourceSignature = signature
+            rebuildPlayerSource(sequenceItems, totalSequenceDuration)
+        }
+        syncTimelineAudio()
 
         timelineController.applyTimelineWidths(totalSequenceDuration)
 
@@ -5681,10 +5718,58 @@ class VideoEditingActivity : AppCompatActivity() {
         updateTimelineAddButtonPosition()
     }
 
+    private fun syncTimelineAudio() {
+        if (!::player.isInitialized || !::viewModel.isInitialized) return
+        val ops = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>().orEmpty()
+        val activeIds = ops.map { it.id }.toSet()
+        val iterator = timelineAudioPlayers.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key !in activeIds || ops.none { it.id == entry.key && it.audioUri == entry.value.first }) {
+                entry.value.second.release()
+                iterator.remove()
+            }
+        }
+        val globalMs = getGlobalPosition()
+        for (op in ops) {
+            val audio = timelineAudioPlayers[op.id]?.second ?: try {
+                ExoPlayer.Builder(this).build().also { p ->
+                    p.setMediaItem(MediaItem.fromUri(op.audioUri))
+                    p.prepare()
+                    timelineAudioPlayers[op.id] = op.audioUri to p
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "No se pudo preparar una pista de audio", e)
+                continue
+            }
+            val start = op.startTimeMs ?: 0L
+            val end = op.endTimeMs ?: getTotalSequenceDuration()
+            val offset = globalMs - start
+            val sourceMs = op.internalStartMs + offset
+            val inRange = globalMs >= start && globalMs < end &&
+                (op.internalEndMs <= 0L || sourceMs < op.internalEndMs)
+            if (!player.isPlaying || isShowingPreview || !inRange) {
+                audio.pause()
+                continue
+            }
+            if (kotlin.math.abs(audio.currentPosition - sourceMs) > 200L) {
+                audio.seekTo(sourceMs.coerceAtLeast(0L))
+            }
+            val fadeIn = if (op.fadeInDurationMs > 0L)
+                (offset.toFloat() / op.fadeInDurationMs).coerceIn(0f, 1f) else 1f
+            val fadeOut = if (op.fadeOutDurationMs > 0L)
+                ((end - globalMs).toFloat() / op.fadeOutDurationMs).coerceIn(0f, 1f) else 1f
+            audio.volume = if (player.volume == 0f) 0f else (op.volume * fadeIn * fadeOut).coerceIn(0f, 1f)
+            audio.playWhenReady = true
+        }
+    }
+
     private fun rebuildPlayerSource(sequenceItems: List<com.antoniopennino.thecut.models.EditOperation.MergeItem>, totalSequenceDuration: Long) {
         val mediaSourceFactory = com.google.android.exoplayer2.source.DefaultMediaSourceFactory(this)
         
-        val exoAudioOps = viewModel.project.value?.operations?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio>() ?: emptyList()
+        // MergingMediaSource exposes alternate audio tracks; ExoPlayer selects only one.
+        // Background tracks are mixed by separate players in syncTimelineAudio().
+        val exoAudioOps = emptyList<EditOperation.AddBackgroundAudio>()
         
         val boundaries = mutableSetOf<Long>()
         boundaries.add(0L)
@@ -6990,7 +7075,8 @@ class VideoEditingActivity : AppCompatActivity() {
             } else {
                 extension
             }
-            val tempFile = File(cacheDir, "${prefix}_${System.currentTimeMillis()}$ext")
+            val mediaDir = File(filesDir, "nglv_media").apply { mkdirs() }
+            val tempFile = File(mediaDir, "${prefix}_${java.util.UUID.randomUUID()}$ext")
             val inputStream = if (contentUri.scheme == "file") {
                 // file:// URIs (from fallback directory scanner) must be opened directly;
                 // ContentResolver cannot open them on Android 7+.
@@ -7104,9 +7190,15 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::player.isInitialized) {
             player.pause()
         }
-        activeRenderJobs.forEach { it.cancel() }
-        activeRenderJobs.clear()
-        frameExtractionJob?.cancel()
+        if (!discardAutosave && ::viewModel.isInitialized) {
+            val project = viewModel.project.value
+            if (project != null && project.operations.isNotEmpty() &&
+                ::tempInputFile.isInitialized && tempInputFile.exists()) {
+                com.antoniopennino.thecut.utils.ProjectStorageManager.saveProject(
+                    this, project, "Autoguardado_${project.createdAt}"
+                )
+            }
+        }
         previewJob?.cancel()
     }
 
@@ -7126,6 +7218,8 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::fullscreenController.isInitialized) {
             fullscreenController.destroy()
         }
+        timelineAudioPlayers.values.forEach { it.second.release() }
+        timelineAudioPlayers.clear()
         super.onDestroy()
         if (::player.isInitialized) {
             player.release()
@@ -7226,6 +7320,12 @@ class VideoEditingActivity : AppCompatActivity() {
 
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnDiscard).setBounceClickListener {
             bottomSheet.dismiss()
+            discardAutosave = true
+            viewModel.project.value?.let { project ->
+                val name = "Autoguardado_${project.createdAt}.nglv"
+                File(com.antoniopennino.thecut.utils.ProjectStorageManager.getProjectsDirectory(this), name).delete()
+                File(com.antoniopennino.thecut.utils.ProjectStorageManager.getPublicProjectsDirectory(), name).delete()
+            }
             finish()
         }
 

@@ -65,6 +65,7 @@ class VideoEditingViewModel : ViewModel() {
         _exportResolution.value = resolution
         _exportFps.value = fps
         _exportAudioOnly.value = audioOnly
+        _project.value = _project.value?.copy(exportResolution = resolution, exportFps = fps)
     }
 
     /**
@@ -89,6 +90,8 @@ class VideoEditingViewModel : ViewModel() {
     }
 
     fun loadProject(project: VideoProject) {
+        _exportResolution.value = project.exportResolution?.takeIf { it > 0 } ?: 1080
+        _exportFps.value = project.exportFps?.takeIf { it > 0 } ?: 30
         _project.value = project
         _undoStack.value = emptyList()
         _redoStack.value = emptyList()
@@ -197,6 +200,7 @@ class VideoEditingViewModel : ViewModel() {
         return when (op.aspectRatio) {
             "16:9" -> "crop='trunc(min(iw\\,ih*16/9)/2)*2':'trunc(min(ih\\,iw*9/16)/2)*2',setsar=1"
             "9:16" -> "crop='trunc(min(iw\\,ih*9/16)/2)*2':'trunc(min(ih\\,iw*16/9)/2)*2',setsar=1"
+            "4:3" -> "crop='trunc(min(iw\\,ih*4/3)/2)*2':'trunc(min(ih\\,iw*3/4)/2)*2',setsar=1"
             "1:1"  -> "crop='trunc(min(iw\\,ih)/2)*2':'trunc(min(iw\\,ih)/2)*2',setsar=1"
             else   -> null
         }
@@ -704,9 +708,6 @@ class VideoEditingViewModel : ViewModel() {
             Log.e(TAG, "Error extracting source video dimensions: ${e.message}")
         }
 
-        if (currentProject.operations.isEmpty()) {
-            return "-y -i \"$sourceFilePath\" -c copy \"$outputFilePath\""
-        }
 
         val operations = currentProject.operations
 
