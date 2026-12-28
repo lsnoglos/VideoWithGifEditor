@@ -75,7 +75,7 @@ class TimelineController(
 
                 val scrollWidth = timelineHorizontalScroll?.width?.toFloat() ?: 1000f
                 val minPixelsPerMs = maxOf(0.001f * density, (scrollWidth - callbacks.dpToPx(32)) / totalDuration)
-                val maxPixelsPerMs = 1.5f * density
+                val maxPixelsPerMs = maxOf(minPixelsPerMs, 1.5f * density)
 
                 val newPixelsPerMs = pixelsPerMs * scaleFactor
                 pixelsPerMs = newPixelsPerMs.coerceIn(minPixelsPerMs, maxPixelsPerMs)

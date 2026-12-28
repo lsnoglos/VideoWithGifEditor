@@ -1038,8 +1038,11 @@ class VideoEditingActivity : AppCompatActivity() {
             updateTimelineAddButtonPosition()
         }
 
+        (timelineHorizontalScroll as com.antoniopennino.thecut.customviews.TimelineScrollView).apply {
+            zoom = scaleDetector.also { it.isQuickScaleEnabled = false }
+            pausePlayback = { if (::player.isInitialized && player.playWhenReady) player.pause() }
+        }
         timelineHorizontalScroll.setOnTouchListener { _, event ->
-            scaleDetector.onTouchEvent(event)
             if (scaleDetector.isInProgress) {
                 true
             } else {
@@ -3729,10 +3732,10 @@ class VideoEditingActivity : AppCompatActivity() {
             setPadding(p, p / 2, p, 0)
         }
         val scroll = android.widget.ScrollView(this).apply { addView(parent) }
-        val sourceStart = original.internalStartMs
+        var sourceStart = original.internalStartMs
         val timelineDuration = ((original.endTimeMs ?: getTotalSequenceDuration()) - (original.startTimeMs ?: 0L)).coerceAtLeast(1L)
         val actualEnd = if (original.internalEndMs > 0L) original.internalEndMs else original.originalDurationMs
-        val sourceEnd = minOf(actualEnd.takeIf { it > sourceStart } ?: (sourceStart + timelineDuration), sourceStart + timelineDuration)
+        var sourceEnd = minOf(actualEnd.takeIf { it > sourceStart } ?: (sourceStart + timelineDuration), sourceStart + timelineDuration)
         val sourceDuration = maxOf(original.originalDurationMs, sourceEnd)
         var cursor = (sourceStart + getGlobalPosition() - (original.startTimeMs ?: 0L)).coerceIn(sourceStart, sourceEnd)
         var splitRequested = false
@@ -3750,8 +3753,45 @@ class VideoEditingActivity : AppCompatActivity() {
             sourceEndMs = sourceEnd
             cursorMs = cursor
         }
+        fun stamp(ms: Long): String {
+            val time = String.format(java.util.Locale.US,"%d:%02d",ms/60000,ms/1000%60)
+            return if (ms%1000 == 0L) time else time + "." + (ms%1000).toString().padStart(3,'0')
+        }
+        fun parseTime(input: String): Long? {
+            val parts = input.trim().replace(',', '.').split(':')
+            if (parts.size !in 1..3) return null
+            var seconds = 0.0
+            for ((idx,part) in parts.withIndex()) {
+                val value = if (idx == parts.lastIndex) part.toDoubleOrNull() else part.toLongOrNull()?.toDouble()
+                if (value == null || !value.isFinite() || value < 0 || (idx > 0 && value >= 60)) return null
+                seconds = seconds*60 + value
+            }
+            return Math.round(seconds*1000)
+        }
+        fun timePair(left: String, right: String, a: String, b: String): Pair<android.widget.EditText,android.widget.EditText> {
+            val row = LinearLayout(this)
+            fun field(label: String, value: String): android.widget.EditText {
+                val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                column.addView(TextView(this).apply { text = label })
+                val entry = android.widget.EditText(this).apply {
+                    setSingleLine(true)
+                    contentDescription = label
+                    keyListener = android.text.method.DigitsKeyListener.getInstance("0123456789:.,")
+                    setRawInputType(android.text.InputType.TYPE_CLASS_DATETIME or android.text.InputType.TYPE_DATETIME_VARIATION_TIME)
+                    setText(value)
+                    setSelectAllOnFocus(true)
+                }
+                column.addView(entry)
+                row.addView(column, LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+                return entry
+            }
+            parent.addView(row)
+            return field(left,a) to field(right,b)
+        }
+        parent.addView(TextView(this).apply { text = "Archivo de ${stamp(sourceDuration)} · mm:ss o segundos" })
+        val (fromField,toField) = timePair("Inicio","Fin",stamp(sourceStart),stamp(sourceEnd))
         fun showTime() {
-            status.text = "Cursor: ${formatDuration((cursor - sourceStart).toInt())} / ${formatDuration((sourceEnd - sourceStart).toInt())}"
+            status.text = "Cursor ${stamp(cursor)} · Duración ${stamp(sourceEnd-sourceStart)}"
         }
         wave.onCursorChanged = { pos -> cursor = pos; splitRequested = false; showTime() }
         parent.addView(status)
@@ -3771,6 +3811,8 @@ class VideoEditingActivity : AppCompatActivity() {
             return bar
         }
         val volume = addSlider("Volumen", 300, (original.volume * 100).toInt()) { "$it%" }
+        val (inField,outField) = timePair("Fade in (s)","Fade out (s)",
+            (original.fadeInDurationMs/1000.0).toString(),(original.fadeOutDurationMs/1000.0).toString())
         val bass = addSlider("Bajos", 24, (original.bassDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
         val mid = addSlider("Medios", 24, (original.midDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
         val treble = addSlider("Agudos", 24, (original.trebleDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
@@ -3786,7 +3828,76 @@ class VideoEditingActivity : AppCompatActivity() {
         parent.addView(actions)
         val helper = TextView(this).apply { text = "La muestra reproduce hasta 10 segundos desde el cursor con los ajustes actuales." }
         parent.addView(helper)
+        fun loadWave() {
+            waveformJob?.cancel()
+            val begin = sourceStart
+            val length = sourceEnd-sourceStart
+            wave.sourceStartMs = begin
+            wave.sourceEndMs = sourceEnd
+            wave.waveformStartMs = begin
+            wave.waveformDurationMs = length
+            wave.amplitudes = floatArrayOf()
+            wave.cursorMs = cursor
+            wave.invalidate()
+            waveformJob = lifecycleScope.launch {
+                val amplitudes = withContext(Dispatchers.IO) {
+                    val path = getFilePathFromUri(original.audioUri)
+                    if (path == null) null else com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path, startMs = begin, durationMs = length)
+                }
+                if (!dismissed && amplitudes != null) {
+                    wave.amplitudes = amplitudes
+                    wave.invalidate()
+                } else if (!dismissed) {
+                    helper.text = "No se pudo generar la forma de onda"
+                }
+            }
+        }
+        fun readRange(report: Boolean): Boolean {
+            val start = parseTime(fromField.text.toString())
+            val end = parseTime(toField.text.toString())
+            if (start == null || end == null || end > sourceDuration || start >= end || end-start < 100L) {
+                if (report) Toast.makeText(this,"Usá un intervalo de al menos 0,1 s entre 0:00 y ${stamp(sourceDuration)}",Toast.LENGTH_LONG).show()
+                return false
+            }
+            if (start != sourceStart || end != sourceEnd) {
+                sourceStart = start
+                sourceEnd = end
+                cursor = start
+                splitRequested = false
+                split.text = "Marcar corte"
+                preview?.release()
+                preview = null
+                previewJob?.cancel()
+                listen.isEnabled = true
+                showTime()
+                loadWave()
+            }
+            return true
+        }
+        val refreshRange = Runnable { if (!dismissed) readRange(false) }
+        val watcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                wave.removeCallbacks(refreshRange)
+                wave.postDelayed(refreshRange,450)
+            }
+        }
+        fromField.addTextChangedListener(watcher)
+        toField.addTextChangedListener(watcher)
+        fun fades(): Pair<Long,Long>? {
+            if (!readRange(true)) return null
+            val a = parseTime(inField.text.toString().ifBlank { "0" })
+            val b = parseTime(outField.text.toString().ifBlank { "0" })
+            val length = sourceEnd-sourceStart
+            if (a == null || b == null || a > length || b > length-a) {
+                Toast.makeText(this,"Los fundidos deben caber en el fragmento",Toast.LENGTH_SHORT).show()
+                return null
+            }
+            return a to b
+        }
         split.setOnClickListener {
+            if (!readRange(true)) return@setOnClickListener
             if (cursor <= sourceStart + 50 || cursor >= sourceEnd - 50) {
                 Toast.makeText(this, "Elige un punto dentro del audio", Toast.LENGTH_SHORT).show()
             } else {
@@ -3802,8 +3913,9 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         val dialog = MaterialAlertDialogBuilder(this).setTitle("Editor de audio")
             .setView(scroll).setNegativeButton("Cancelar", null)
-            .setPositiveButton("Guardar", null).create()
+            .setPositiveButton("Aplicar", null).create()
         listen.setOnClickListener {
+            val (fadeIn,fadeOut) = fades() ?: return@setOnClickListener
             previewJob?.cancel()
             preview?.release()
             preview = null
@@ -3816,6 +3928,12 @@ class VideoEditingActivity : AppCompatActivity() {
             if (mid.progress != 12) filter.add("equalizer=f=1000:t=q:w=1:g=${mid.progress - 12}")
             if (treble.progress != 12) filter.add("treble=g=${treble.progress - 12}:f=5000")
             filter.add("volume=${volume.progress / 100f}")
+            if (fadeIn > 0 || fadeOut > 0) {
+                filter.add("asetpts=PTS-STARTPTS+${(snapshotCursor-sourceStart)/1000.0}/TB")
+                if (fadeIn > 0) filter.add("afade=t=in:st=0:d=${fadeIn/1000.0}")
+                if (fadeOut > 0) filter.add("afade=t=out:st=${(sourceEnd-sourceStart-fadeOut)/1000.0}:d=${fadeOut/1000.0}")
+                filter.add("asetpts=PTS-STARTPTS")
+            }
             val output = File(cacheDir, "audio_muestra_${java.util.UUID.randomUUID()}.m4a")
             temporaryFiles.add(output)
             helper.text = "Preparando muestra…"
@@ -3848,9 +3966,17 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         dialog.setOnShowListener {
             dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val (fadeIn,fadeOut) = fades() ?: return@setOnClickListener
+                if (splitRequested && (fadeIn > cursor-sourceStart || fadeOut > sourceEnd-cursor)) {
+                    Toast.makeText(this,"El corte atraviesa un fundido. Ajustá su duración.",Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
                 val current = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == original.id }
                 if (current != null) {
                     val updated = current.copy(volume = volume.progress / 100f,
+                        internalStartMs = sourceStart, internalEndMs = sourceEnd,
+                        endTimeMs = (current.startTimeMs ?: 0L) + (sourceEnd-sourceStart),
+                        fadeInDurationMs = fadeIn, fadeOutDurationMs = fadeOut,
                         normalizeAudio = normalize.isChecked, reduceNoise = denoise.isChecked,
                         bassDb = (bass.progress - 12).toFloat(), midDb = (mid.progress - 12).toFloat(), trebleDb = (treble.progress - 12).toFloat())
                     val splitAt = cursor
@@ -3861,8 +3987,8 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (i >= 0) {
                             if (shouldSplit) {
                                 val global = (updated.startTimeMs ?: 0L) + splitAt - sourceStart
-                                list[i] = updated.copy(endTimeMs = global, internalEndMs = splitAt)
-                                list.add(i + 1, updated.copy(id = java.util.UUID.randomUUID().toString(), startTimeMs = global, internalStartMs = splitAt))
+                                list[i] = updated.copy(endTimeMs = global, internalEndMs = splitAt, fadeOutDurationMs = 0L)
+                                list.add(i + 1, updated.copy(id = java.util.UUID.randomUUID().toString(), startTimeMs = global, internalStartMs = splitAt, fadeInDurationMs = 0L))
                             } else list[i] = updated
                         }
                         list
@@ -3873,6 +3999,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         dialog.setOnDismissListener {
             dismissed = true
+            wave.removeCallbacks(refreshRange)
             previewJob?.cancel()
             waveformJob?.cancel()
             preview?.release()
@@ -3881,18 +4008,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         showTime()
         dialog.show()
-        waveformJob = lifecycleScope.launch {
-            val amplitudes = withContext(Dispatchers.IO) {
-                val path = getFilePathFromUri(original.audioUri)
-                if (path == null) null else com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path, startMs = sourceStart, durationMs = sourceEnd - sourceStart)
-            }
-            if (!dismissed && amplitudes != null) {
-                wave.amplitudes = amplitudes
-                wave.invalidate()
-            } else if (!dismissed) {
-                helper.text = "No se pudo generar la forma de onda"
-            }
-        }
+        loadWave()
     }
 
     private fun enterAudioEditingMode(op: com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio) {
@@ -4039,8 +4155,8 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         val sourceSplit = op.internalStartMs + at - start
         val nextId = java.util.UUID.randomUUID().toString()
-        val left = op.copy(endTimeMs = at, internalEndMs = sourceSplit)
-        val right = op.copy(id = nextId, startTimeMs = at, endTimeMs = end, internalStartMs = sourceSplit)
+        val left = op.copy(endTimeMs = at, internalEndMs = sourceSplit, fadeOutDurationMs = 0L, fadeInDurationMs = minOf(op.fadeInDurationMs, at-start))
+        val right = op.copy(id = nextId, startTimeMs = at, endTimeMs = end, internalStartMs = sourceSplit, fadeInDurationMs = 0L, fadeOutDurationMs = minOf(op.fadeOutDurationMs, end-at))
         viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Dividir audio") { ops ->
             val result = ops.toMutableList()
             val pos = result.indexOfFirst { it is EditOperation.AddBackgroundAudio && it.id == id }
@@ -6244,7 +6360,8 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         }
 
-        val newOrder = (0 until segmentViews.size).sortedBy { centers[it] }
+        // The project source is stored separately from the appended clips.
+        val newOrder = listOf(0) + (1 until segmentViews.size).sortedBy { centers[it] }
         if (newOrder != currentDragOrder) {
             currentDragOrder = newOrder
             var currentLeft = 0f
@@ -6297,7 +6414,8 @@ class VideoEditingActivity : AppCompatActivity() {
 
                 val originalOrder = (0 until segmentViews.size).toList()
                 if (currentDragOrder != originalOrder) {
-                    viewModel.updateSequenceOrder(finalItems)
+                    selectedVideoIndex = selectedVideoIndex?.let { currentDragOrder.indexOf(it).takeIf { pos -> pos >= 0 } }
+                    viewModel.updateSequenceOrder(finalItems.drop(1))
                 } else {
                     viewModel.project.value?.let { renderTracks(it) }
                 }
@@ -6788,30 +6906,12 @@ class VideoEditingActivity : AppCompatActivity() {
                 viewModel.project.value?.let { renderTracks(it) }
             }
 
-            var lastTouchRawX = 0f
-            val gestureDetector = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
-                override fun onLongPress(e: android.view.MotionEvent) {
-                    startDragSession(segmentView, index, lastTouchRawX)
-                }
-            })
-
-            val touchListener = View.OnTouchListener { v, event ->
-                lastTouchRawX = event.rawX
-                gestureDetector.onTouchEvent(event)
-                if (isDraggingSegment && draggedView != null) {
-                    if (event.action == android.view.MotionEvent.ACTION_MOVE) {
-                        updateDragPosition(event.rawX)
-                    } else if (event.action == android.view.MotionEvent.ACTION_UP || event.action == android.view.MotionEvent.ACTION_CANCEL) {
-                        endDragSession()
-                    }
-                    true
-                } else {
-                    false
-                }
+            trackTrimView.startReorder = { rawX -> startDragSession(segmentView, index, rawX) }
+            trackTrimView.moveReorder = { rawX -> updateDragPosition(rawX) }
+            trackTrimView.finishReorder = { cancelled ->
+                if (cancelled) currentDragOrder = segmentViews.indices.toList()
+                endDragSession()
             }
-            
-            segmentView.setOnTouchListener(touchListener)
-            trackTrimView.setOnTouchListener(touchListener)
             
 
 
@@ -7161,6 +7261,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         // Configure custom TrackTrimView as the premium Range Slider
+        trimTrackView.waitForHold = false
         trimTrackView.isMainVideoTrack = true
         trimTrackView.isTrimEnabled = true
         trimTrackView.trackColor = android.graphics.Color.TRANSPARENT

@@ -418,7 +418,7 @@
                 android:layout_height="175dp"
                 android:layout_marginHorizontal="8dp">
 
-                <HorizontalScrollView
+                <com.antoniopennino.thecut.customviews.TimelineScrollView
                     android:id="@+id/timelineHorizontalScroll"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
@@ -509,7 +509,7 @@
                             android:layout_height="28dp"
                             android:background="@color/colorSurface" />
                     </LinearLayout>
-                </HorizontalScrollView>
+                </com.antoniopennino.thecut.customviews.TimelineScrollView>
 
                 <ImageButton
                     android:id="@+id/btnTimelineAdd"

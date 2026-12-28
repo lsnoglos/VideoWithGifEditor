@@ -349,6 +349,34 @@ class TrackTrimView @JvmOverloads constructor(
         }
     }
 
+    var waitForHold = true
+    var startReorder: ((Float) -> Unit)? = null
+    var moveReorder: ((Float) -> Unit)? = null
+    var finishReorder: ((Boolean) -> Unit)? = null
+    private var held = false
+    private var moved = false
+    private var downY = 0f
+    private var rawStart = 0f
+    private var oldLeft = 0L
+    private var oldRight = 0L
+    private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    private val hold = Runnable {
+        if (!isAttachedToWindow || moved || dragTarget == DragTarget.NONE) return@Runnable
+        if (!isTrimEnabled && !isMainVideoTrack) return@Runnable
+        held = true
+        parent?.requestDisallowInterceptTouchEvent(true)
+        onDragStateChanged?.invoke(true)
+        if (startReorder != null && dragTarget == DragTarget.CENTER) startReorder?.invoke(rawStart)
+        else performAppHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(hold)
+        if (held) onDragStateChanged?.invoke(false)
+        held = false
+        super.onDetachedFromWindow()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (videoDurationMs <= 0) return false
@@ -372,15 +400,34 @@ class TrackTrimView @JvmOverloads constructor(
                     if (event.x >= startX && event.x <= endX) DragTarget.CENTER else DragTarget.NONE
                 }
                 isDraggingHandle = isTrimEnabled && (dragTarget == DragTarget.LEFT || dragTarget == DragTarget.RIGHT)
+                held = false
+                moved = false
+                downY = event.rawY
+                rawStart = event.rawX
+                oldLeft = startTimeMs
+                oldRight = endTimeMs
+                removeCallbacks(hold)
                 if (dragTarget != DragTarget.NONE) {
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    onDragStateChanged?.invoke(true)
+                    if (waitForHold) postDelayed(hold, 1500L)
+                    else {
+                        held = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        onDragStateChanged?.invoke(true)
+                    }
                 }
                 return dragTarget != DragTarget.NONE
             }
             MotionEvent.ACTION_MOVE -> {
+                if (!moved && kotlin.math.hypot(event.rawX-rawStart,event.rawY-downY) > slop) {
+                    moved = true
+                    removeCallbacks(hold)
+                }
+                if (!held || !moved) return true
+                if (startReorder != null && dragTarget == DragTarget.CENTER) {
+                    moveReorder?.invoke(event.rawX)
+                    return true
+                }
                 if (!isTrimEnabled) return true
-                if (onTrackPositionClicked != null && kotlin.math.abs(event.x - downTouchX) <= 10f) return true
                 val dx = event.x - lastTouchX
                 val dtMs = (dx * msPerPixel).toLong()
 
@@ -424,25 +471,29 @@ class TrackTrimView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (dragTarget != DragTarget.NONE) {
-                    val wasDrag = Math.abs(event.x - downTouchX) > 10f
-                    if (!isTrimEnabled) {
-                        if (!wasDrag && event.action == MotionEvent.ACTION_UP) {
-                            onTrackClicked?.invoke()
-                        }
-                    } else {
-                        if (!wasDrag && event.action == MotionEvent.ACTION_UP && onTrackPositionClicked != null) {
-                            onTrackPositionClicked?.invoke((event.x * msPerPixel).toLong().coerceIn(startTimeMs, endTimeMs))
-                        } else if (!wasDrag && dragTarget == DragTarget.CENTER && event.action == MotionEvent.ACTION_UP) {
-                            onTrackClicked?.invoke()
-                        } else if (wasDrag) {
-                            onTrimChanged?.invoke(startTimeMs, endTimeMs, dragTarget)
-                        }
-                    }
-                    dragTarget = DragTarget.NONE
-                    isDraggingHandle = false
+                removeCallbacks(hold)
+                val cancel = event.actionMasked == MotionEvent.ACTION_CANCEL
+                val target = dragTarget
+                val editing = held
+                held = false
+                dragTarget = DragTarget.NONE
+                isDraggingHandle = false
+                if (editing) {
                     parent?.requestDisallowInterceptTouchEvent(false)
                     onDragStateChanged?.invoke(false)
+                    if (startReorder != null && target == DragTarget.CENTER) {
+                        finishReorder?.invoke(cancel)
+                    } else if (cancel) {
+                        startTimeMs = oldLeft
+                        endTimeMs = oldRight
+                        invalidate()
+                    } else if (moved && (startTimeMs != oldLeft || endTimeMs != oldRight)) {
+                        onTrimChanged?.invoke(startTimeMs, endTimeMs, target)
+                    }
+                } else if (!cancel && !moved && target != DragTarget.NONE) {
+                    if (onTrackPositionClicked != null) {
+                        onTrackPositionClicked?.invoke((event.x * msPerPixel).toLong().coerceIn(startTimeMs, endTimeMs))
+                    } else onTrackClicked?.invoke()
                 }
                 return true
             }
