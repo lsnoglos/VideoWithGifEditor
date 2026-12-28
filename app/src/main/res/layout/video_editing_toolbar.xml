@@ -49,35 +49,6 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
-        <!-- Trim -->
-        <LinearLayout
-            android:layout_width="wrap_content"
-            android:minWidth="62dp"
-            android:paddingHorizontal="4dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnVideoTrim"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_trim_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/toolTextInactive" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/trim"
-                android:textSize="11sp"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/toolTextInactive"/>
-        </LinearLayout>
-
         <!-- Split -->
         <LinearLayout
             android:layout_width="wrap_content"
@@ -107,8 +78,9 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
-        <!-- Auto Cut Silences -->
+        <!-- Speed -->
         <LinearLayout
+            android:id="@+id/btnVideoSpeedContainer"
             android:layout_width="wrap_content"
             android:minWidth="62dp"
             android:paddingHorizontal="4dp"
@@ -116,19 +88,109 @@
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
-                android:id="@+id/btnVideoCutSilences"
+                android:id="@+id/btnVideoSpeed"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_cut_24"
+                android:src="@drawable/ic_speed_24"
                 android:padding="8dp"
                 android:scaleType="fitCenter"
-                app:tint="@color/colorPrimary" />
+                app:tint="@color/toolTextInactive" />
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="@string/str_cut_silence_short"
+                android:text="@string/str_speed"
+                android:textSize="11sp"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/toolTextInactive"/>
+        </LinearLayout>
+
+        <!-- Reverse -->
+        <LinearLayout
+            android:id="@+id/btnVideoReverseContainer"
+            android:layout_width="wrap_content"
+            android:minWidth="62dp"
+            android:paddingHorizontal="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnVideoReverse"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_fast_rewind_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/toolTextInactive" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/str_reverse"
+                android:textSize="11sp"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/toolTextInactive"/>
+        </LinearLayout>
+
+        <!-- Color Filters / LUTs -->
+        <LinearLayout
+            android:id="@+id/btnVideoFilterContainer"
+            android:layout_width="wrap_content"
+            android:minWidth="62dp"
+            android:paddingHorizontal="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnVideoFilter"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_palette_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/toolTextInactive" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/str_filters"
+                android:textSize="11sp"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/toolTextInactive"/>
+        </LinearLayout>
+
+        <!-- Adjust -->
+        <LinearLayout
+            android:id="@+id/btnVideoAdjustContainer"
+            android:layout_width="wrap_content"
+            android:minWidth="62dp"
+            android:paddingHorizontal="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnVideoAdjust"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_page_info_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/toolTextInactive" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/str_adjust"
                 android:textSize="11sp"
                 android:singleLine="true"
                 android:maxLines="1"
@@ -167,9 +229,8 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
-        <!-- Color Filters / LUTs -->
+        <!-- Trim -->
         <LinearLayout
-            android:id="@+id/btnVideoFilterContainer"
             android:layout_width="wrap_content"
             android:minWidth="62dp"
             android:paddingHorizontal="4dp"
@@ -177,11 +238,11 @@
             android:orientation="vertical"
             android:gravity="center">
             <ImageButton
-                android:id="@+id/btnVideoFilter"
+                android:id="@+id/btnVideoTrim"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_palette_24"
+                android:src="@drawable/ic_trim_24"
                 android:padding="8dp"
                 android:scaleType="fitCenter"
                 app:tint="@color/toolTextInactive" />
@@ -189,7 +250,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="@string/str_filters"
+                android:text="@string/trim"
                 android:textSize="11sp"
                 android:singleLine="true"
                 android:maxLines="1"
@@ -227,66 +288,6 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
-        <!-- Adjust -->
-        <LinearLayout
-            android:id="@+id/btnVideoAdjustContainer"
-            android:layout_width="wrap_content"
-            android:minWidth="62dp"
-            android:paddingHorizontal="4dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnVideoAdjust"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_page_info_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/toolTextInactive" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/str_adjust"
-                android:textSize="11sp"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/toolTextInactive"/>
-        </LinearLayout>
-
-        <!-- Speed -->
-        <LinearLayout
-            android:id="@+id/btnVideoSpeedContainer"
-            android:layout_width="wrap_content"
-            android:minWidth="62dp"
-            android:paddingHorizontal="4dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnVideoSpeed"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_speed_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/toolTextInactive" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/str_speed"
-                android:textSize="11sp"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/toolTextInactive"/>
-        </LinearLayout>
-
         <!-- Extract Audio -->
         <LinearLayout
             android:id="@+id/btnVideoExtractAudioContainer"
@@ -310,66 +311,6 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/str_extract"
-                android:textSize="11sp"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/toolTextInactive"/>
-        </LinearLayout>
-
-        <!-- Freeze Frame -->
-        <LinearLayout
-            android:id="@+id/btnVideoFreezeFrameContainer"
-            android:layout_width="wrap_content"
-            android:minWidth="62dp"
-            android:paddingHorizontal="4dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnVideoFreezeFrame"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_freeze_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/toolTextInactive" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/str_freeze"
-                android:textSize="11sp"
-                android:singleLine="true"
-                android:maxLines="1"
-                android:fontFamily="sans-serif-medium"
-                android:textColor="@color/toolTextInactive"/>
-        </LinearLayout>
-
-        <!-- Reverse -->
-        <LinearLayout
-            android:id="@+id/btnVideoReverseContainer"
-            android:layout_width="wrap_content"
-            android:minWidth="62dp"
-            android:paddingHorizontal="4dp"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/btnVideoReverse"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:background="@drawable/tool_button_inactive"
-                android:src="@drawable/ic_fast_rewind_24"
-                android:padding="8dp"
-                android:scaleType="fitCenter"
-                app:tint="@color/toolTextInactive" />
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="@string/str_reverse"
                 android:textSize="11sp"
                 android:singleLine="true"
                 android:maxLines="1"
@@ -408,6 +349,36 @@
                 android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
+        <!-- Freeze Frame -->
+        <LinearLayout
+            android:id="@+id/btnVideoFreezeFrameContainer"
+            android:layout_width="wrap_content"
+            android:minWidth="62dp"
+            android:paddingHorizontal="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnVideoFreezeFrame"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_freeze_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/toolTextInactive" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/str_freeze"
+                android:textSize="11sp"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/toolTextInactive"/>
+        </LinearLayout>
+
         <!-- Delete -->
         <LinearLayout
             android:id="@+id/btnVideoDeleteContainer"
@@ -436,6 +407,35 @@
                 android:maxLines="1"
                 android:fontFamily="sans-serif-medium"
                 android:textColor="@color/colorPrimary"/>
+        </LinearLayout>
+
+        <!-- Auto Cut Silences -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:minWidth="62dp"
+            android:paddingHorizontal="4dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="center">
+            <ImageButton
+                android:id="@+id/btnVideoCutSilences"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/tool_button_inactive"
+                android:src="@drawable/ic_cut_24"
+                android:padding="8dp"
+                android:scaleType="fitCenter"
+                app:tint="@color/colorPrimary" />
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/str_cut_silence_short"
+                android:textSize="11sp"
+                android:singleLine="true"
+                android:maxLines="1"
+                android:fontFamily="sans-serif-medium"
+                android:textColor="@color/toolTextInactive"/>
         </LinearLayout>
 
     </LinearLayout>
