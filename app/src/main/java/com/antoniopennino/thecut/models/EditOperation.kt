@@ -389,10 +389,11 @@ sealed class EditOperation : Serializable {
         val exposure: Int = 0,
         val sharpen: Int = 0,
         val vignette: Int = 0,
+        val framing: ClipFrame? = null,
         val id: String = System.nanoTime().toString()
     ) : EditOperation() {
         fun isDefault(): Boolean {
-            return brightness == 0 &&
+            return framing == null && brightness == 0 &&
                    contrast == 0 &&
                    warmth == 0 &&
                    shadow == 0 &&
@@ -492,3 +493,7 @@ val EditOperation.id: String
         is EditOperation.Adjust -> id
         is EditOperation.CanvasBackground -> id
     }
+
+/** Position and extent in units of the visible project frame. */
+data class ClipFrame(val x: Float = 0f, val y: Float = 0f,
+    val w: Float = 1f, val h: Float = 1f) : Serializable

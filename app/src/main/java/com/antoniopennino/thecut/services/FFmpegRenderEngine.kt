@@ -515,7 +515,7 @@ class FFmpegRenderEngine(private val context: Context) {
         }
         val audioFilter = atempoFilters.joinToString(",")
         
-        val command = "-y -ss $startSecs -t $durationSecs -i \"$sourceFilePath\" -filter:v \"setpts=${ptsMultiplier}*PTS,format=yuv420p\" -filter:a \"$audioFilter\" \"$outputFilePath\""
+        val command = "-y -ss $startSecs -t $durationSecs -i \"$sourceFilePath\" -filter:v \"settb=AVTB,setpts=(PTS-STARTPTS)*${ptsMultiplier},fps=30:round=near,tpad=stop_mode=clone:stop_duration=1,format=yuv420p\" -filter:a \"asetpts=PTS-STARTPTS,$audioFilter\" -t ${durationSecs / speed} \"$outputFilePath\""
         return executeCommand(command)
     }
 

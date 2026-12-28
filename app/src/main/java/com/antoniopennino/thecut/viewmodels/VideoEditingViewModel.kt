@@ -736,6 +736,23 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── Collect operation types ───────────────────────────────────────────
+        // Compose each clip in source space before the common project crop.
+        fun frameFilter(f: com.antoniopennino.thecut.models.ClipFrame, width: Int, height: Int): String {
+            val crop = operations.filterIsInstance<EditOperation.Crop>().lastOrNull()
+            val cw = crop?.wFraction ?: 1f
+            val ch = crop?.hFraction ?: 1f
+            fun even(v: Float) = Math.round(v/2f)*2
+            val w = even(width*f.w*cw).coerceAtLeast(2)
+            val h = even(height*f.h*ch).coerceAtLeast(2)
+            val x = even(width*((crop?.xFraction ?: 0f)+cw*f.x))
+            val y = even(height*((crop?.yFraction ?: 0f)+ch*f.y))
+            val left = maxOf(0,-x)
+            val top = maxOf(0,-y)
+            val visibleW = minOf(w-left,width-maxOf(0,x)).coerceAtLeast(2)
+            val visibleH = minOf(h-top,height-maxOf(0,y)).coerceAtLeast(2)
+            return "scale=$w:$h,crop=$visibleW:$visibleH:$left:$top," +
+                "pad=$width:$height:${maxOf(0,x)}:${maxOf(0,y)}:black,setsar=1"
+        }
         val mergeOp = operations.filterIsInstance<EditOperation.Merge>().firstOrNull()
         val nonMergeOps = operations.filterNot { it is EditOperation.Merge }
         val trimOp = operations.filterIsInstance<EditOperation.Trim>().lastOrNull()
@@ -762,7 +779,7 @@ class VideoEditingViewModel : ViewModel() {
         var outputDuration: Double? = null
         val reverseOp = operations.filterIsInstance<EditOperation.ReverseMain>().lastOrNull()
         val speedOp = operations.filterIsInstance<EditOperation.SpeedMain>().lastOrNull()
-        val finalProxyUri = reverseOp?.proxyUri ?: speedOp?.proxyUri
+        val finalProxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
         
         if (finalProxyUri != null) {
             val proxyPath = resolveUriToPath(finalProxyUri) ?: finalProxyUri.toString()
@@ -1019,6 +1036,7 @@ class VideoEditingViewModel : ViewModel() {
                     preFilters += ",format=rgba,geq=r='r(X,Y)*($finalAlphaExpr/255)':g='g(X,Y)*($finalAlphaExpr/255)':b='b(X,Y)*($finalAlphaExpr/255)':a='255*($finalAlphaExpr/255)'"
                 }
                 
+                adjustOp?.framing?.let { preFilters += "," + frameFilter(it,mainWidth,mainHeight) }
                 filterParts.add("[$i:v]$preFilters[pre$i]")
 
                 // 2. Apply background/padding
@@ -1404,6 +1422,17 @@ class VideoEditingViewModel : ViewModel() {
             prepFilters.add("format=rgba,geq=r='r(X,Y)*($finalAlphaExpr/255)':g='g(X,Y)*($finalAlphaExpr/255)':b='b(X,Y)*($finalAlphaExpr/255)':a='255*($finalAlphaExpr/255)'")
         }
 
+        adjustOp?.framing?.let { frame ->
+            if (isMainImage) {
+                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(sourceFilePath,opts)
+                if (opts.outWidth > 0 && opts.outHeight > 0) {
+                    sourceVideoWidth = opts.outWidth
+                    sourceVideoHeight = opts.outHeight
+                }
+            }
+            prepFilters.add(frameFilter(frame,sourceVideoWidth/2*2,sourceVideoHeight/2*2))
+        }
         if (prepFilters.isNotEmpty()) {
             val combinedFilters = prepFilters.joinToString(",")
             filterComplexParts.add("[0:v]${combinedFilters}[cfv]")

@@ -270,7 +270,7 @@ fun VideoEditingViewModel.splitVideoSegment(index: Int, localSplitTimeMs: Long, 
             val isReversed = reverseOp?.isReversed ?: false
             val isMirrored = mirrorOp?.isMirrored ?: false
             val maskConfig = maskOp?.maskConfig ?: EditOperation.MaskConfig()
-            val proxyUri = reverseOp?.proxyUri ?: speedOp?.proxyUri
+            val proxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
             
             val mergeIdx = newOps.indexOfFirst { it is EditOperation.Merge }
             val newItem = EditOperation.MergeItem(sourceUri, sourceDuration, trimStartMs = localSplitTimeMs, trimEndMs = oldEndMs, speed = speed, isReversed = isReversed, isMirrored = isMirrored, maskConfig = maskConfig, proxyUri = proxyUri)
@@ -364,7 +364,7 @@ fun VideoEditingViewModel.setAdjust(
 ) {
     executeCommand(MutateListCommand("Adjust Visuals") { ops ->
         val existingIdx = ops.indexOfFirst { it is EditOperation.Adjust && it.index == index }
-        val newOp = EditOperation.Adjust(index, brightness, contrast, warmth, shadow, highlights, saturation, exposure, sharpen, vignette)
+        val newOp = EditOperation.Adjust(index, brightness, contrast, warmth, shadow, highlights, saturation, exposure, sharpen, vignette, framing = (ops.getOrNull(existingIdx) as? EditOperation.Adjust)?.framing)
         val newOps = ops.toMutableList()
         if (existingIdx != -1) {
             if (newOp.isDefault()) newOps.removeAt(existingIdx) else newOps[existingIdx] = newOp
@@ -457,7 +457,7 @@ fun VideoEditingViewModel.applySilenceCut(
             val isReversed = reverseOp?.isReversed ?: false
             val isMirrored = mirrorOp?.isMirrored ?: false
             val maskConfig = maskOp?.maskConfig ?: EditOperation.MaskConfig()
-            val proxyUri = reverseOp?.proxyUri ?: speedOp?.proxyUri
+            val proxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
 
             // 1. Update Clip 0 Trim
             val trimIndex = ops.indexOfFirst { it is EditOperation.Trim }
@@ -519,5 +519,14 @@ fun VideoEditingViewModel.applySilenceCut(
         }
 
         project.copy(operations = ops)
+    })
+}
+
+fun VideoEditingViewModel.setClipFrame(index: Int, frame: com.antoniopennino.thecut.models.ClipFrame?) {
+    executeCommand(MutateListCommand("Encuadre") { ops ->
+        val old = ops.filterIsInstance<EditOperation.Adjust>().firstOrNull { it.index == index }
+        val changed = (old ?: EditOperation.Adjust(index)).copy(framing = frame)
+        val result = ops.filterNot { it is EditOperation.Adjust && it.index == index }
+        if (changed.isDefault()) result else result + changed
     })
 }

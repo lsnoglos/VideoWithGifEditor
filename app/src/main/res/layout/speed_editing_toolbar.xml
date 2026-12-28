@@ -32,6 +32,8 @@
                 android:textColor="@color/textColor"
                 android:textSize="17sp" />
 
+            <Button android:id="@+id/speedApply" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="Aplicar" android:textAllCaps="false" />
             <ImageButton
                 android:id="@+id/btnCloseSpeedSheet"
                 android:layout_width="38dp"
@@ -100,16 +102,20 @@
                 android:layout_marginBottom="4dp" />
 
             <!-- Continuous Speed Slider -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:paddingHorizontal="12dp">
+                <Button android:id="@+id/speedMinus" android:layout_width="48dp" android:layout_height="48dp" android:padding="0dp" android:text="−" android:textSize="21sp" />
             <SeekBar
                 android:id="@+id/sliderSpeed"
-                android:layout_width="match_parent"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginHorizontal="24dp"
+                android:layout_weight="1"
                 android:max="100"
                 android:progress="10"
                 android:progressTint="@color/colorPrimary"
                 android:thumbTint="@color/onPrimary"
-                android:layout_marginBottom="12dp" />
+                android:min="1" />
+                <Button android:id="@+id/speedPlus" android:layout_width="48dp" android:layout_height="48dp" android:padding="0dp" android:text="+" android:textSize="21sp" />
+            </LinearLayout>
 
             <!-- Preset Pills (0.5x, 1x, 2x, 3x, 5x) -->
             <HorizontalScrollView

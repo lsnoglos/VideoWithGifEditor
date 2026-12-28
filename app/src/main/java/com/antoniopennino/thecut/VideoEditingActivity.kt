@@ -64,6 +64,7 @@ import com.antoniopennino.thecut.customviews.DraggableTextOverlayView
 import com.antoniopennino.thecut.customviews.DraggableImageOverlayView
 import com.antoniopennino.thecut.customviews.ImageOverlayView
 import com.antoniopennino.thecut.models.EditOperation
+import com.antoniopennino.thecut.models.ClipFrame
 import com.antoniopennino.thecut.models.VideoProject
 import com.antoniopennino.thecut.models.TextPosition
 import com.antoniopennino.thecut.models.id
@@ -1685,6 +1686,9 @@ class VideoEditingActivity : AppCompatActivity() {
                 toolbar.findViewById<ImageButton>(R.id.btnVideoMask)?.setBounceClickListener {
                     showMaskBottomSheet()
                 }
+                toolbar.findViewById<ImageButton>(R.id.btnVideoFrameFit)?.setOnClickListener {
+                    selectedVideoIndex?.let { openClipFrame(it) }
+                }
                 toolbar.findViewById<ImageButton>(R.id.btnVideoAdjust)?.setBounceClickListener {
                     selectedVideoIndex?.let { index ->
                         clipEffectsDelegate.showAdjust(index)
@@ -1695,6 +1699,88 @@ class VideoEditingActivity : AppCompatActivity() {
             Log.w(TAG, "Video editing toolbar not found: ${e.message}")
             null
         }
+    }
+
+    private fun openClipFrame(index: Int) {
+        val items = getSequenceItems()
+        val item = items.getOrNull(index) ?: return
+        player.pause()
+        val start = items.take(index).sumOf { it.trimmedDurationMs }
+        val local = (getGlobalPosition()-start).coerceIn(0L,(item.trimmedDurationMs-1).coerceAtLeast(0L))
+        val ops = viewModel.project.value?.operations ?: return
+        val crop = ops.filterIsInstance<EditOperation.Crop>().lastOrNull()
+        val aspect = primaryVideoAspectRatio.takeIf { it > 0f } ?: 1f
+        val ratio = aspect * (crop?.wFraction ?: 1f) / (crop?.hFraction ?: 1f)
+        val initial = ops.filterIsInstance<EditOperation.Adjust>().find { it.index == index }?.framing
+        val image = item.isImage || isImageUri(item.uri)
+        lifecycleScope.launch {
+            val still = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    if (image) {
+                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        contentResolver.openInputStream(item.uri)?.use { android.graphics.BitmapFactory.decodeStream(it,null,opts) }
+                        opts.inJustDecodeBounds = false
+                        while (maxOf(opts.outWidth,opts.outHeight)/opts.inSampleSize > 1280) opts.inSampleSize *= 2
+                        contentResolver.openInputStream(item.uri)?.use { android.graphics.BitmapFactory.decodeStream(it,null,opts) }
+                    } else {
+                        val r = android.media.MediaMetadataRetriever()
+                        try {
+                            r.setDataSource(this@VideoEditingActivity,item.proxyUri ?: item.uri)
+                            val ms = if (item.proxyUri == null) item.trimStartMs+local else local
+                            r.getFrameAtTime(ms*1000,android.media.MediaMetadataRetriever.OPTION_CLOSEST)
+                        } finally { r.release() }
+                    }
+                }.getOrNull()
+            }
+            if (still == null) {
+                android.widget.Toast.makeText(this@VideoEditingActivity,"No se pudo abrir el fotograma",android.widget.Toast.LENGTH_SHORT).show()
+            } else if (!isFinishing && !isDestroyed) {
+                ClipFraming(this@VideoEditingActivity,still,ratio,initial).showEditor { frame ->
+                    viewModel.setClipFrame(index,frame)
+                    syncUiWithPlayer()
+                }
+            }
+        }
+    }
+
+    private var framedPreview = false
+    private fun previewFrame(frame: ClipFrame?, image: Boolean) {
+        if (frame == null && !framedPreview) return
+        val parent = mainVideoMaskContainer ?: return
+        if (parent.width <= 0 || parent.height <= 0) return
+        val photo = photoSequencePreviewImageView
+        if (frame == null || !image) {
+            if (photo != null && photo.scaleType == ImageView.ScaleType.FIT_XY) {
+                photo.scaleType = ImageView.ScaleType.FIT_CENTER
+                photo.layoutParams = FrameLayout.LayoutParams(-1,-1)
+                photo.translationX = 0f
+                photo.translationY = 0f
+            }
+        }
+        if (frame == null) {
+            framedPreview = false
+            val crop = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
+            if (crop == null) resetCropPreview() else applyCropPreview(crop.aspectRatio)
+            return
+        }
+        framedPreview = true
+        val target: View = if (image) {
+            photo ?: return
+            photo.scaleType = ImageView.ScaleType.FIT_XY
+            photo
+        } else {
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+            playerView
+        }
+        val w = (frame.w*parent.width).toInt().coerceAtLeast(1)
+        val h = (frame.h*parent.height).toInt().coerceAtLeast(1)
+        val lp = target.layoutParams as FrameLayout.LayoutParams
+        val g = Gravity.TOP or Gravity.START
+        if (lp.width != w || lp.height != h || lp.gravity != g) {
+            target.layoutParams = FrameLayout.LayoutParams(w,h,g)
+        }
+        target.translationX = frame.x*parent.width
+        target.translationY = frame.y*parent.height
     }
 
     private fun setupSpeedEditingToolbar() {
@@ -1728,7 +1814,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
 
                 val tvSpeedDisplay = toolbar.findViewById<TextView>(R.id.tvSpeedValueDisplay)
-                val slider = toolbar.findViewById<SeekBar>(R.id.sliderSpeed)
+                val slider = requireNotNull(toolbar.findViewById<SeekBar>(R.id.sliderSpeed))
 
                 fun updateSpeedButtons(activeSpeed: Float) {
                     val activeBg = R.drawable.bg_pill_accent
@@ -1747,31 +1833,32 @@ class VideoEditingActivity : AppCompatActivity() {
                         updateSpeedButtons(speed)
                     }
                     override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                    override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                        val speed = ((seekBar?.progress ?: 10).coerceAtLeast(1) / 10f)
-                        applySpeedToSegment(speed)
-                    }
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
                 })
+                toolbar.findViewById<View>(R.id.speedMinus)?.setOnClickListener {
+                    slider.progress = (slider.progress - 1).coerceAtLeast(1)
+                }
+                toolbar.findViewById<View>(R.id.speedPlus)?.setOnClickListener {
+                    slider.progress = (slider.progress + 1).coerceAtMost(slider.max)
+                }
+                toolbar.findViewById<View>(R.id.speedApply)?.setOnClickListener {
+                    applySpeedToSegment(slider.progress.coerceAtLeast(1) / 10f)
+                }
 
                 toolbar.findViewById<View>(R.id.speedBtn05)?.setBounceClickListener {
-                    slider?.progress = 5
-                    applySpeedToSegment(0.5f)
+                    slider.progress = 5
                 }
                 toolbar.findViewById<View>(R.id.speedBtn10)?.setBounceClickListener {
-                    slider?.progress = 10
-                    applySpeedToSegment(1.0f)
+                    slider.progress = 10
                 }
                 toolbar.findViewById<View>(R.id.speedBtn15)?.setBounceClickListener {
-                    slider?.progress = 15
-                    applySpeedToSegment(1.5f)
+                    slider.progress = 15
                 }
                 toolbar.findViewById<View>(R.id.speedBtn20)?.setBounceClickListener {
-                    slider?.progress = 20
-                    applySpeedToSegment(2.0f)
+                    slider.progress = 20
                 }
                 toolbar.findViewById<View>(R.id.speedBtn50)?.setBounceClickListener {
-                    slider?.progress = 50
-                    applySpeedToSegment(5.0f)
+                    slider.progress = 50
                 }
 
                 // Velocity Curve Presets
@@ -1790,33 +1877,33 @@ class VideoEditingActivity : AppCompatActivity() {
                 toolbar.findViewById<View>(R.id.presetFlashIn)?.setBounceClickListener {
                     selectPresetButton(R.id.presetFlashIn)
                     speedCurveView?.applyPreset("flash in")
-                    applySpeedToSegment(1.8f)
+                    updateSpeedUi(1.8f)
                 }
                 toolbar.findViewById<View>(R.id.presetBulletTime)?.setBounceClickListener {
                     selectPresetButton(R.id.presetBulletTime)
                     speedCurveView?.applyPreset("bullet time")
-                    applySpeedToSegment(0.6f)
+                    updateSpeedUi(0.6f)
                 }
                 toolbar.findViewById<View>(R.id.presetMontage)?.setBounceClickListener {
                     selectPresetButton(R.id.presetMontage)
                     speedCurveView?.applyPreset("montage")
-                    applySpeedToSegment(1.4f)
+                    updateSpeedUi(1.4f)
                 }
                 toolbar.findViewById<View>(R.id.presetFlashOut)?.setBounceClickListener {
                     selectPresetButton(R.id.presetFlashOut)
                     speedCurveView?.applyPreset("flash out")
-                    applySpeedToSegment(1.7f)
+                    updateSpeedUi(1.7f)
                 }
                 toolbar.findViewById<View>(R.id.presetCustom)?.setBounceClickListener {
                     selectPresetButton(R.id.presetCustom)
                     speedCurveView?.applyPreset("linear")
-                    applySpeedToSegment(1.0f)
+                    updateSpeedUi(1.0f)
                 }
 
                 speedCurveView?.onCurveChanged = { points ->
                     val avgSpeed = points.map { it.speedMultiplier }.average().toFloat()
                     val rounded = Math.round(avgSpeed * 10f) / 10f
-                    applySpeedToSegment(rounded)
+                    updateSpeedUi(rounded)
                 }
             }
         } catch (e: Exception) {
@@ -2783,6 +2870,7 @@ class VideoEditingActivity : AppCompatActivity() {
             imageOverlayView?.setVideoSize(canvasW.toInt(), canvasH.toInt())
             draggableImageOverlay?.setVideoSize(canvasW.toInt(), canvasH.toInt())
             cropOverlayView?.setVideoSize(canvasW.toInt(), canvasH.toInt())
+            if (framedPreview) syncUiWithPlayer()
         }
     }
 
@@ -2839,6 +2927,7 @@ class VideoEditingActivity : AppCompatActivity() {
             imageOverlayView?.setVideoSize(finalWidth, finalHeight)
             draggableImageOverlay?.setVideoSize(finalWidth, finalHeight)
             cropOverlayView?.setVideoSize(finalWidth, finalHeight)
+            if (framedPreview) syncUiWithPlayer()
         }
     }
 
@@ -4201,9 +4290,9 @@ class VideoEditingActivity : AppCompatActivity() {
         val tvSpeedDisplay = toolbar.findViewById<TextView>(R.id.tvSpeedValueDisplay)
         tvSpeedDisplay?.text = String.format(java.util.Locale.US, "%.1fx", speed)
 
-        val slider = toolbar.findViewById<SeekBar>(R.id.sliderSpeed)
+        val slider = requireNotNull(toolbar.findViewById<SeekBar>(R.id.sliderSpeed))
         slider?.let {
-            val targetProgress = (speed * 10f).toInt().coerceIn(1, 100)
+            val targetProgress = Math.round(speed * 10f).coerceIn(1, 100)
             if (it.progress != targetProgress) {
                 it.progress = targetProgress
             }
@@ -5461,7 +5550,7 @@ class VideoEditingActivity : AppCompatActivity() {
         val speed = speedOp?.speed ?: 1.0f
         val reverseOp = viewModel.project.value?.operations?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.ReverseMain>()?.lastOrNull()
         val isReversed = reverseOp?.isReversed ?: false
-        val proxyUri = reverseOp?.proxyUri ?: speedOp?.proxyUri
+        val proxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
         val mirrorOp = viewModel.project.value?.operations?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.MirrorMain>()?.lastOrNull()
         val isMirrored = mirrorOp?.isMirrored ?: false
         val maskMainOp = viewModel.project.value?.operations?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.MaskMain>()?.lastOrNull()
@@ -5705,6 +5794,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 val videoEnd = sequenceItems.sumOf { it.trimmedDurationMs }
                 val afterVideo = totalDuration > videoEnd && currentGlobalPos >= videoEnd
                 val isImage = activeItem.isImage || isImageUri(activeItem.uri)
+                previewFrame(if (afterVideo) null else activeAdjust?.framing, isImage)
                 val visualKey = if (afterVideo) "black" else if (isImage) "image:${activeItem.uri}" else "video"
                 if (previewVisualKey != visualKey) {
                     previewVisualKey = visualKey
