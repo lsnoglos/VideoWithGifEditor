@@ -179,7 +179,7 @@ class TrackTrimView @JvmOverloads constructor(
 
                 while (x < endX - handleWidth) {
                     val relativeTimeMs = ((x - startX) * msPerPixel).toLong()
-                    val totalDuration = if (videoDurationMs > 0) videoDurationMs else 1L
+                    val totalDuration = if (isAudioTrack) (endTimeMs - startTimeMs).coerceAtLeast(1L) else if (videoDurationMs > 0) videoDurationMs else 1L
                     val index = ((relativeTimeMs.toFloat() / totalDuration) * amps.size).toInt().coerceIn(0, amps.size - 1)
 
                     val ampValue = amps[index]

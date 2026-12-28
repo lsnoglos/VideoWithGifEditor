@@ -2419,7 +2419,7 @@ class VideoEditingActivity : AppCompatActivity() {
                             enterImageEditingModeForEdit(op.rotationAngle)
                         }
                         is EditOperation.AddBackgroundAudio -> {
-                            enterAudioEditingMode(op)
+                            showAudioMiniEditor(op)
                         }
                         else -> {}
                     }
@@ -3578,6 +3578,182 @@ class VideoEditingActivity : AppCompatActivity() {
         setActiveToolButton(0)
     }
 
+
+    private fun showAudioMiniEditor(original: EditOperation.AddBackgroundAudio) {
+        closeActiveEditingModes()
+        selectedVideoIndex = null
+        if (::player.isInitialized) player.pause()
+        val parent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (18 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val scroll = android.widget.ScrollView(this).apply { addView(parent) }
+        val sourceStart = original.internalStartMs
+        val timelineDuration = ((original.endTimeMs ?: getTotalSequenceDuration()) - (original.startTimeMs ?: 0L)).coerceAtLeast(1L)
+        val actualEnd = if (original.internalEndMs > 0L) original.internalEndMs else original.originalDurationMs
+        val sourceEnd = minOf(actualEnd.takeIf { it > sourceStart } ?: (sourceStart + timelineDuration), sourceStart + timelineDuration)
+        val sourceDuration = maxOf(original.originalDurationMs, sourceEnd)
+        var cursor = (sourceStart + getGlobalPosition() - (original.startTimeMs ?: 0L)).coerceIn(sourceStart, sourceEnd)
+        var splitRequested = false
+        var preview: android.media.MediaPlayer? = null
+        var previewJob: kotlinx.coroutines.Job? = null
+        var waveformJob: kotlinx.coroutines.Job? = null
+        var dismissed = false
+        val temporaryFiles = mutableListOf<File>()
+        val status = TextView(this).apply { text = "Toca la onda para mover el cursor" }
+        val wave = com.antoniopennino.thecut.customviews.AudioMiniWaveformView(this).apply {
+            sourceDurationMs = sourceDuration
+            waveformStartMs = sourceStart
+            waveformDurationMs = sourceEnd - sourceStart
+            sourceStartMs = sourceStart
+            sourceEndMs = sourceEnd
+            cursorMs = cursor
+        }
+        fun showTime() {
+            status.text = "Cursor: ${formatDuration((cursor - sourceStart).toInt())} / ${formatDuration((sourceEnd - sourceStart).toInt())}"
+        }
+        wave.onCursorChanged = { pos -> cursor = pos; splitRequested = false; showTime() }
+        parent.addView(status)
+        parent.addView(wave, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (100 * resources.displayMetrics.density).toInt()))
+        fun addSlider(labelText: String, maxValue: Int, value: Int, toText: (Int) -> String): android.widget.SeekBar {
+            val label = TextView(this)
+            val bar = android.widget.SeekBar(this).apply { max = maxValue; progress = value.coerceIn(0, maxValue) }
+            fun refresh() { label.text = "$labelText: ${toText(bar.progress)}" }
+            bar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) { refresh() }
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {}
+            })
+            refresh()
+            parent.addView(label)
+            parent.addView(bar)
+            return bar
+        }
+        val volume = addSlider("Volumen", 300, (original.volume * 100).toInt()) { "$it%" }
+        val bass = addSlider("Bajos", 24, (original.bassDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
+        val mid = addSlider("Medios", 24, (original.midDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
+        val treble = addSlider("Agudos", 24, (original.trebleDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
+        val normalize = android.widget.CheckBox(this).apply { text = "Normalizar"; isChecked = original.normalizeAudio == true }
+        val denoise = android.widget.CheckBox(this).apply { text = "Reducir ruido"; isChecked = original.reduceNoise == true }
+        parent.addView(normalize)
+        parent.addView(denoise)
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val listen = android.widget.Button(this).apply { text = "Escuchar muestra" }
+        val split = android.widget.Button(this).apply { text = "Marcar corte" }
+        actions.addView(listen, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        actions.addView(split, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        parent.addView(actions)
+        val helper = TextView(this).apply { text = "La muestra reproduce hasta 10 segundos desde el cursor con los ajustes actuales." }
+        parent.addView(helper)
+        split.setOnClickListener {
+            if (cursor <= sourceStart + 50 || cursor >= sourceEnd - 50) {
+                Toast.makeText(this, "Elige un punto dentro del audio", Toast.LENGTH_SHORT).show()
+            } else {
+                splitRequested = !splitRequested
+                split.text = if (splitRequested) "Corte marcado ✓" else "Marcar corte"
+            }
+        }
+        wave.onCursorChanged = { pos ->
+            cursor = pos
+            splitRequested = false
+            split.text = "Marcar corte"
+            showTime()
+        }
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Editor de audio")
+            .setView(scroll).setNegativeButton("Cancelar", null)
+            .setPositiveButton("Guardar", null).create()
+        listen.setOnClickListener {
+            previewJob?.cancel()
+            preview?.release()
+            preview = null
+            val snapshotCursor = cursor.coerceAtMost((sourceEnd - 100L).coerceAtLeast(sourceStart))
+            val duration = minOf(10000L, sourceEnd - snapshotCursor)
+            val filter = mutableListOf<String>()
+            if (denoise.isChecked) filter.add("afftdn=nf=-25")
+            if (normalize.isChecked) filter.add("dynaudnorm")
+            if (bass.progress != 12) filter.add("bass=g=${bass.progress - 12}:f=150")
+            if (mid.progress != 12) filter.add("equalizer=f=1000:t=q:w=1:g=${mid.progress - 12}")
+            if (treble.progress != 12) filter.add("treble=g=${treble.progress - 12}:f=5000")
+            filter.add("volume=${volume.progress / 100f}")
+            val output = File(cacheDir, "audio_muestra_${java.util.UUID.randomUUID()}.m4a")
+            temporaryFiles.add(output)
+            helper.text = "Preparando muestra…"
+            listen.isEnabled = false
+            previewJob = lifecycleScope.launch {
+                val path = withContext(Dispatchers.IO) { getFilePathFromUri(original.audioUri) }
+                if (path == null || duration <= 0L) {
+                    helper.text = "No se pudo abrir el audio"
+                    listen.isEnabled = true
+                    return@launch
+                }
+                val filters = filter.joinToString(",")
+                val cmd = "-y -ss ${snapshotCursor / 1000.0} -t ${duration / 1000.0} -i \"$path\" -vn -af \"$filters\" -c:a aac -b:a 192k \"${output.absolutePath}\""
+                val result = ffmpegEngine.executeCommand(cmd)
+                if (!dismissed && result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success) {
+                    try {
+                        preview = android.media.MediaPlayer().apply {
+                            setDataSource(output.absolutePath)
+                            prepare()
+                            setOnCompletionListener { helper.text = "Muestra terminada. Cambia los ajustes y vuelve a escuchar." }
+                            start()
+                        }
+                        helper.text = "Reproduciendo muestra…"
+                    } catch (e: Exception) { helper.text = "No se pudo reproducir la muestra" }
+                } else if (!dismissed) {
+                    helper.text = "No se pudo preparar la muestra"
+                }
+                listen.isEnabled = true
+            }
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val current = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == original.id }
+                if (current != null) {
+                    val updated = current.copy(volume = volume.progress / 100f,
+                        normalizeAudio = normalize.isChecked, reduceNoise = denoise.isChecked,
+                        bassDb = (bass.progress - 12).toFloat(), midDb = (mid.progress - 12).toFloat(), trebleDb = (treble.progress - 12).toFloat())
+                    val splitAt = cursor
+                    val shouldSplit = splitRequested && splitAt > sourceStart + 50 && splitAt < sourceEnd - 50
+                    viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Editar audio") { ops ->
+                        val list = ops.toMutableList()
+                        val i = list.indexOfFirst { it is EditOperation.AddBackgroundAudio && it.id == original.id }
+                        if (i >= 0) {
+                            if (shouldSplit) {
+                                val global = (updated.startTimeMs ?: 0L) + splitAt - sourceStart
+                                list[i] = updated.copy(endTimeMs = global, internalEndMs = splitAt)
+                                list.add(i + 1, updated.copy(id = java.util.UUID.randomUUID().toString(), startTimeMs = global, internalStartMs = splitAt))
+                            } else list[i] = updated
+                        }
+                        list
+                    })
+                }
+                dialog.dismiss()
+            }
+        }
+        dialog.setOnDismissListener {
+            dismissed = true
+            previewJob?.cancel()
+            waveformJob?.cancel()
+            preview?.release()
+            temporaryFiles.forEach { it.delete() }
+            if (viewModel.selectedOperationId.value == original.id) viewModel.selectOperation(null)
+        }
+        showTime()
+        dialog.show()
+        waveformJob = lifecycleScope.launch {
+            val amplitudes = withContext(Dispatchers.IO) {
+                val path = getFilePathFromUri(original.audioUri)
+                if (path == null) null else com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path, startMs = sourceStart, durationMs = sourceEnd - sourceStart)
+            }
+            if (!dismissed && amplitudes != null) {
+                wave.amplitudes = amplitudes
+                wave.invalidate()
+            } else if (!dismissed) {
+                helper.text = "No se pudo generar la forma de onda"
+            }
+        }
+    }
 
     private fun enterAudioEditingMode(op: com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio) {
         closeActiveEditingModes()
@@ -5792,7 +5968,7 @@ class VideoEditingActivity : AppCompatActivity() {
             performRenderTracks(project)
         }
         pendingRenderRunnable = runnable
-        sequenceTrackContainer.post(runnable)
+        sequenceTrackContainer.postDelayed(runnable, 80L)
     }
 
     private fun startDragSession(view: View, index: Int, rawX: Float) {
@@ -5988,7 +6164,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 audio.pause()
                 continue
             }
-            if (kotlin.math.abs(audio.currentPosition - sourceMs) > 200L) {
+            if (!audio.playWhenReady || (kotlin.math.abs(audio.currentPosition - sourceMs) > 750L && audio.playbackState == Player.STATE_READY)) {
                 audio.seekTo(sourceMs.coerceAtLeast(0L))
             }
             val fadeIn = if (op.fadeInDurationMs > 0L)
@@ -6609,7 +6785,9 @@ class VideoEditingActivity : AppCompatActivity() {
                     val waveJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                         val path = getFilePathFromUri(op.audioUri)
                         if (path != null) {
-                            val amps = com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path)
+                            val amps = com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path,
+                                startMs = op.internalStartMs,
+                                durationMs = (op.endTimeMs ?: totalSequenceDuration) - (op.startTimeMs ?: 0L))
                             if (amps != null) {
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                     viewRef.audioAmplitudes = amps
@@ -7150,7 +7328,7 @@ class VideoEditingActivity : AppCompatActivity() {
             reparentView(timelineContainer, seekerContainer, 1)
             timelineContainer.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                if (isTimelineExpanded) 0 else (140 * density).toInt(),
+                if (isTimelineExpanded) 0 else (175 * density).toInt(),
                 if (isTimelineExpanded) 1.0f else 0f
             ).apply {
                 setMargins((8 * density).toInt(), 0, (8 * density).toInt(), 0)

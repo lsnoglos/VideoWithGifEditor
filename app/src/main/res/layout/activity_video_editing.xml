@@ -415,7 +415,7 @@
             <FrameLayout
                 android:id="@+id/timelineContainer"
                 android:layout_width="match_parent"
-                android:layout_height="140dp"
+                android:layout_height="175dp"
                 android:layout_marginHorizontal="8dp">
 
                 <HorizontalScrollView
@@ -503,6 +503,11 @@
 
                             </LinearLayout>
                         </ScrollView>
+                        <com.antoniopennino.thecut.customviews.TimeRulerView
+                            android:id="@+id/timeRulerBottom"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:background="@color/colorSurface" />
                     </LinearLayout>
                 </HorizontalScrollView>
 

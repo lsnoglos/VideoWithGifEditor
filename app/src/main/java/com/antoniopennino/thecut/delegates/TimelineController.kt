@@ -170,7 +170,7 @@ class TimelineController(
 
             val lpTimeline = timelineContainer?.layoutParams as? LinearLayout.LayoutParams
             lpTimeline?.let {
-                it.height = (140 * density).toInt()
+                it.height = (175 * density).toInt()
                 it.weight = 0f
                 timelineContainer.layoutParams = it
             }
@@ -186,6 +186,10 @@ class TimelineController(
         val timelineWidth = (totalSequenceDuration * pixelsPerMs).toInt()
 
         rootView.findViewById<TimeRulerView>(R.id.timeRulerView)?.let { ruler ->
+            ruler.layoutParams = ruler.layoutParams.apply { width = timelineWidth }
+            ruler.setVideoDuration(totalSequenceDuration)
+        }
+        rootView.findViewById<TimeRulerView>(R.id.timeRulerBottom)?.let { ruler ->
             ruler.layoutParams = ruler.layoutParams.apply { width = timelineWidth }
             ruler.setVideoDuration(totalSequenceDuration)
         }
