@@ -3847,6 +3847,9 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun setupAudioQuickActions() {
         findViewById<View>(R.id.audioQuickCancel)?.setOnClickListener { viewModel.selectOperation(null) }
         findViewById<View>(R.id.audioQuickSplit)?.setOnClickListener { splitSelectedAudio() }
+        findViewById<View>(R.id.audioQuickDelete)?.setOnClickListener {
+            viewModel.selectedOperationId.value?.let { viewModel.deleteOperation(it) }
+        }
         findViewById<View>(R.id.audioQuickEdit)?.setOnClickListener {
             val id = viewModel.selectedOperationId.value
             val op = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id }
