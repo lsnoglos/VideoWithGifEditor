@@ -363,6 +363,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private var sequenceSourceSignature: Int? = null
     private var discardAutosave = false
     private var pendingProjectRatio: String? = null
+    private var frameInfo: TextView? = null
     
     private var isInitialFitDone = false
 
@@ -946,6 +947,7 @@ class VideoEditingActivity : AppCompatActivity() {
         setupTextEditingToolbar()
         setupDraggableImageOverlay()
         setupMaskAndCropOverlays()
+        setupDirectFrameAdjustment()
         setupImageEditingToolbar()
         setupVideoEditingToolbar()
         setupSpeedEditingToolbar()
@@ -2467,6 +2469,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         updateSubtitlesUi()
                     }
 
+                    updateFrameInfo(project)
                     val cropOps = project.operations.filterIsInstance<EditOperation.Crop>()
                     if (cropOps.isNotEmpty()) {
                         applyCropPreview(cropOps.last().aspectRatio)
@@ -2519,7 +2522,126 @@ class VideoEditingActivity : AppCompatActivity() {
         btnMoveLayerDown.visibility = if (canMoveDown) View.VISIBLE else View.GONE
     }
 
-    private fun applyCropPreview(aspectRatio: String) {
+    /**
+     * The frame follows the crop used by export. One finger pans the source;
+     * two fingers change the crop size without changing its aspect ratio.
+     */
+    private fun setupDirectFrameAdjustment() {
+        val parent = canvasContainer.parent as? FrameLayout ?: return
+        val density = resources.displayMetrics.density
+        canvasContainer.foreground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke((2 * density).toInt().coerceAtLeast(1), android.graphics.Color.WHITE)
+        }
+        frameInfo = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 12f
+            setPadding((10 * density).toInt(), (5 * density).toInt(), (10 * density).toInt(), (5 * density).toInt())
+            setBackgroundResource(R.drawable.rounded_time_bg)
+            contentDescription = "Proporción, resolución y fotogramas del proyecto"
+        }
+        parent.addView(frameInfo, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply { setMargins((12 * density).toInt(), (12 * density).toInt(), 0, 0) })
+
+        val touchLayer = View(this)
+        val insertAt = parent.indexOfChild(canvasContainer) + 1
+        parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        var bounds = android.graphics.RectF(0f, 0f, 1f, 1f)
+        var ratioName = "Custom"
+        var lastX = 0f
+        var lastY = 0f
+        var changed = false
+        val detector = android.view.ScaleGestureDetector(this,
+            object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                    if (detector.scaleFactor <= 0f) return false
+                    val shape = bounds.height() / bounds.width()
+                    val maxW = minOf(1f, 1f / shape)
+                    val width = (bounds.width() / detector.scaleFactor).coerceIn(0.04f, maxW)
+                    val height = width * shape
+                    val x = (bounds.centerX() - width / 2f).coerceIn(0f, 1f - width)
+                    val y = (bounds.centerY() - height / 2f).coerceIn(0f, 1f - height)
+                    bounds.set(x, y, x + width, y + height)
+                    changed = true
+                    applyCropPreview(ratioName, android.graphics.RectF(bounds))
+                    return true
+                }
+            })
+        touchLayer.setOnTouchListener { _, event ->
+            if (cropEditingToolbar?.visibility == View.VISIBLE || isKeyframeEditingMode ||
+                draggableTextOverlay?.visibility == View.VISIBLE ||
+                draggableImageOverlay?.visibility == View.VISIBLE ||
+                videoMaskOverlayView?.visibility == View.VISIBLE ||
+                findViewById<View>(R.id.handwritingCanvasView)?.visibility == View.VISIBLE) {
+                return@setOnTouchListener false
+            }
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                val x = event.x
+                val y = event.y
+                if (x < canvasContainer.left || x > canvasContainer.right ||
+                    y < canvasContainer.top || y > canvasContainer.bottom) return@setOnTouchListener false
+                val crop = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
+                ratioName = crop?.aspectRatio ?: "Custom"
+                bounds = if (crop != null) android.graphics.RectF(crop.xFraction, crop.yFraction,
+                    crop.xFraction + crop.wFraction, crop.yFraction + crop.hFraction)
+                    else android.graphics.RectF(0f, 0f, 1f, 1f)
+                lastX = x
+                lastY = y
+                changed = false
+                if (::player.isInitialized && player.isPlaying) player.pause()
+            }
+            detector.onTouchEvent(event)
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount == 1 && !detector.isInProgress) {
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        val w = bounds.width()
+                        val h = bounds.height()
+                        val x = (bounds.left - dx / canvasContainer.width.coerceAtLeast(1) * w).coerceIn(0f, 1f - w)
+                        val y = (bounds.top - dy / canvasContainer.height.coerceAtLeast(1) * h).coerceIn(0f, 1f - h)
+                        if (kotlin.math.abs(x - bounds.left) > 0.00001f || kotlin.math.abs(y - bounds.top) > 0.00001f) {
+                            bounds.set(x, y, x + w, y + h)
+                            changed = true
+                            applyCropPreview(ratioName, android.graphics.RectF(bounds))
+                        }
+                        lastX = event.x
+                        lastY = event.y
+                    }
+                }
+                android.view.MotionEvent.ACTION_POINTER_UP -> {
+                    val remainingIndex = if (event.actionIndex == 0) 1 else 0
+                    if (remainingIndex < event.pointerCount) {
+                        lastX = event.getX(remainingIndex)
+                        lastY = event.getY(remainingIndex)
+                    }
+                }
+                android.view.MotionEvent.ACTION_UP -> if (changed) {
+                    viewModel.addCropOperation(ratioName, bounds.left, bounds.top, bounds.width(), bounds.height())
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    val current = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
+                    if (current != null) applyCropPreview(current.aspectRatio) else resetCropPreview()
+                }
+            }
+            true
+        }
+    }
+
+    private fun updateFrameInfo(project: VideoProject) {
+        val crop = project.operations.filterIsInstance<EditOperation.Crop>().lastOrNull()
+        val baseRatio = if (primaryVideoAspectRatio > 0f) primaryVideoAspectRatio else return
+        val aspect = if (crop == null) baseRatio else baseRatio * crop.wFraction / crop.hFraction.coerceAtLeast(0.001f)
+        val height = project.exportResolution?.takeIf { it > 0 } ?: 1080
+        val width = (Math.round(height * aspect / 2f) * 2).coerceAtLeast(2)
+        val ratio = crop?.aspectRatio?.takeUnless { it == "Custom" } ?: "Encuadre"
+        frameInfo?.text = "$ratio · ${width} × ${height} · ${project.exportFps ?: 30} fps"
+    }
+
+    private fun applyCropPreview(aspectRatio: String, gestureBounds: android.graphics.RectF? = null) {
         val cropEditingActive = cropEditingToolbar?.visibility == View.VISIBLE
 
         if (cropEditingActive) {
@@ -2532,7 +2654,7 @@ class VideoEditingActivity : AppCompatActivity() {
             ?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.Crop>()
             ?.lastOrNull()
 
-        val bounds = when (aspectRatio) {
+        val bounds = gestureBounds ?: when (aspectRatio) {
             "16:9", "9:16", "1:1", "4:3" -> {
                 if (cropOp != null && (cropOp.xFraction > 0f || cropOp.yFraction > 0f || cropOp.wFraction < 1f || cropOp.hFraction < 1f)) {
                     android.graphics.RectF(
@@ -4890,6 +5012,7 @@ class VideoEditingActivity : AppCompatActivity() {
                             viewModel.addCropOperation(ratio, bounds.left, bounds.top, bounds.width(), bounds.height())
                         }
                         isVideoLoaded = true
+                        viewModel.project.value?.let { updateFrameInfo(it) }
                         val totalDuration = getTotalSequenceDuration()
                         customVideoSeeker.setVideoDuration(totalDuration)
                         timeRulerView.setVideoDuration(totalDuration)
@@ -4925,6 +5048,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
 
                 override fun onVideoSizeChanged(videoSize: com.google.android.exoplayer2.video.VideoSize) {
+                    viewModel.project.value?.let { updateFrameInfo(it) }
                     // Do nothing here for overlays because ExoPlayer's surface changes size dynamically when clips 
                     // have different aspect ratios, but we want our overlays to stick to the primary video's canvas.
                 }
