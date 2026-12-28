@@ -197,13 +197,11 @@ class VideoEditingViewModel : ViewModel() {
             return "crop=w=$w:h=$h:x='min($x\\,iw-($w))':y='min($y\\,ih-($h))',setsar=1"
         }
 
-        return when (op.aspectRatio) {
-            "16:9" -> "crop='trunc(min(iw\\,ih*16/9)/2)*2':'trunc(min(ih\\,iw*9/16)/2)*2',setsar=1"
-            "9:16" -> "crop='trunc(min(iw\\,ih*9/16)/2)*2':'trunc(min(ih\\,iw*16/9)/2)*2',setsar=1"
-            "4:3" -> "crop='trunc(min(iw\\,ih*4/3)/2)*2':'trunc(min(ih\\,iw*3/4)/2)*2',setsar=1"
-            "1:1"  -> "crop='trunc(min(iw\\,ih)/2)*2':'trunc(min(iw\\,ih)/2)*2',setsar=1"
-            else   -> null
-        }
+        val dimensions = op.aspectRatio.split(":")
+        if (dimensions.size != 2) return null
+        val ratioWidth = dimensions[0].toIntOrNull()?.takeIf { it in 1..100 } ?: return null
+        val ratioHeight = dimensions[1].toIntOrNull()?.takeIf { it in 1..100 } ?: return null
+        return "crop='trunc(min(iw\\,ih*$ratioWidth/$ratioHeight)/2)*2':'trunc(min(ih\\,iw*$ratioHeight/$ratioWidth)/2)*2',setsar=1"
     }
 
     /** Build a drawtext filter expression for a text operation. */

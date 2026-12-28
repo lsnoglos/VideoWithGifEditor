@@ -585,7 +585,7 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun showNewProjectSettings() {
-        val ratios = arrayOf("Original", "9:16", "16:9", "1:1", "4:3")
+        val ratios = arrayOf("Original", "9:16", "16:9", "1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "21:9", "9:21")
         val heights = arrayOf("720 px", "1080 px")
         val frameRates = arrayOf("30 fps", "24 fps", "60 fps")
         val layout = android.widget.LinearLayout(this).apply {
@@ -601,6 +601,62 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val ratio = addChoice("Proporción (recorte centrado)", ratios)
+        // Draw each example to its actual proportions, both in the selected row and menu.
+        ratio.adapter = object : android.widget.ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, ratios) {
+            private fun example(position: Int): android.view.View {
+                val density = resources.displayMetrics.density
+                fun dp(value: Float) = (value * density + 0.5f).toInt()
+                val value = ratios[position]
+                val row = android.widget.LinearLayout(this@MainActivity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    minimumHeight = dp(48f)
+                    setPadding(dp(8f), 0, dp(8f), 0)
+                }
+                val icon = android.widget.FrameLayout(this@MainActivity)
+                row.addView(icon, android.widget.LinearLayout.LayoutParams(dp(48f), dp(40f)))
+                if (value == "Original") {
+                    icon.addView(android.widget.TextView(this@MainActivity).apply {
+                        text = "↔"
+                        textSize = 20f
+                        gravity = android.view.Gravity.CENTER
+                        setTextColor(this@MainActivity.getColor(R.color.colorPrimary))
+                    }, android.widget.FrameLayout.LayoutParams(-1, -1))
+                } else {
+                    val dimensions = value.split(":")
+                    val widthRatio = dimensions[0].toFloat()
+                    val heightRatio = dimensions[1].toFloat()
+                    val scale = minOf(32f / widthRatio, 30f / heightRatio)
+                    val frame = android.view.View(this@MainActivity).apply {
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                            setColor(android.graphics.Color.TRANSPARENT)
+                            setStroke(dp(2f), this@MainActivity.getColor(R.color.colorPrimary))
+                            cornerRadius = dp(2f).toFloat()
+                        }
+                    }
+                    icon.addView(frame, android.widget.FrameLayout.LayoutParams(
+                        dp(widthRatio * scale).coerceAtLeast(dp(6f)),
+                        dp(heightRatio * scale).coerceAtLeast(dp(6f)),
+                        android.view.Gravity.CENTER
+                    ))
+                }
+                val description = when {
+                    value == "Original" -> "del archivo"
+                    value == "1:1" -> "cuadrado"
+                    value.substringBefore(":").toInt() > value.substringAfter(":").toInt() -> "horizontal"
+                    else -> "vertical"
+                }
+                row.addView(android.widget.TextView(this@MainActivity).apply {
+                    text = "$value  ·  $description"
+                    textSize = 16f
+                    setPadding(dp(6f), 0, 0, 0)
+                })
+                return row
+            }
+            override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View = example(position)
+            override fun getDropDownView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View = example(position)
+        }
         val height = addChoice("Altura de exportación", heights)
         val fps = addChoice("Fotogramas por segundo", frameRates)
         MaterialAlertDialogBuilder(this)

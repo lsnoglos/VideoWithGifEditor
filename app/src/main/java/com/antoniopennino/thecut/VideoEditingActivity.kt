@@ -2673,7 +2673,7 @@ class VideoEditingActivity : AppCompatActivity() {
             ?.lastOrNull()
 
         val bounds = gestureBounds ?: when (aspectRatio) {
-            "16:9", "9:16", "1:1", "4:3" -> {
+            "16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4", "2:3", "3:2", "21:9", "9:21" -> {
                 if (cropOp != null && (cropOp.xFraction > 0f || cropOp.yFraction > 0f || cropOp.wFraction < 1f || cropOp.hFraction < 1f)) {
                     android.graphics.RectF(
                         cropOp.xFraction,
@@ -4054,13 +4054,11 @@ class VideoEditingActivity : AppCompatActivity() {
         } else {
             16f / 9f
         }
-        val targetRatio = when (aspectRatio) {
-            "16:9" -> 16f / 9f
-            "9:16" -> 9f / 16f
-            "1:1" -> 1f
-            "4:3" -> 4f / 3f
-            else -> return rect
-        }
+        val dimensions = aspectRatio.split(":")
+        if (dimensions.size != 2) return rect
+        val ratioWidth = dimensions[0].toIntOrNull()?.takeIf { it in 1..100 } ?: return rect
+        val ratioHeight = dimensions[1].toIntOrNull()?.takeIf { it in 1..100 } ?: return rect
+        val targetRatio = ratioWidth.toFloat() / ratioHeight
         if (videoRatio > targetRatio) {
             val w = targetRatio / videoRatio
             val x = (1f - w) / 2f
