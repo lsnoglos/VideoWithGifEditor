@@ -91,7 +91,27 @@ class TrackTrimView @JvmOverloads constructor(
 
     private var dragTarget = DragTarget.NONE
     private var lastTouchX = 0f
-    private var downTouchX = 0f
+    private var feedbackView: View? = null
+    var onTrimCancelled: (() -> Unit)? = null
+
+    private fun signalReady() {
+        if (!context.getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
+                .getBoolean("haptic_feedback", true)) return
+        val vibrated = runCatching {
+            val motor = context.getSystemService(android.os.Vibrator::class.java)
+            if (motor?.hasVibrator() != true) false else {
+                motor.vibrate(android.os.VibrationEffect.createOneShot(45L, 190))
+                true
+            }
+        }.getOrDefault(false)
+        if (!vibrated) performAppHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+    }
+
+    private fun releaseFeedback() {
+        feedbackView?.animate()?.scaleY(1f)?.setDuration(110L)?.start()
+        feedbackView = null
+        isDraggingHandle = false
+    }
     
     private var handleScaleAnimator: android.animation.ValueAnimator? = null
     private var currentHandleScale = 1.0f
@@ -109,12 +129,6 @@ class TrackTrimView @JvmOverloads constructor(
                         invalidate()
                     }
                     start()
-                }
-                
-                if (value) {
-                    performAppHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                } else {
-                    performAppHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
                 }
             }
         }
@@ -319,8 +333,8 @@ class TrackTrimView @JvmOverloads constructor(
             }
         }
 
-        if (isTrimEnabled) {
-            val currentHandleWidth = handleWidth * currentHandleScale
+        if (isTrimEnabled && (!isMainVideoTrack || isSelectedTrack || held)) {
+            val currentHandleWidth = minOf((endX-startX)/3f, 12f * resources.displayMetrics.density * currentHandleScale)
             if (isMainVideoTrack) {
                 handlePaint.color = Color.parseColor("#FF4081")
             } else {
@@ -366,12 +380,21 @@ class TrackTrimView @JvmOverloads constructor(
         held = true
         parent?.requestDisallowInterceptTouchEvent(true)
         onDragStateChanged?.invoke(true)
-        if (startReorder != null && dragTarget == DragTarget.CENTER) startReorder?.invoke(rawStart)
-        else performAppHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        signalReady()
+        if (startReorder != null && dragTarget == DragTarget.CENTER) {
+            startReorder?.invoke(rawStart)
+        } else {
+            isDraggingHandle = dragTarget != DragTarget.CENTER
+            val target = if (isMainVideoTrack) (parent as? View ?: this) else this
+            feedbackView = target
+            target.animate().scaleY(1.13f).setDuration(100L).start()
+        }
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(hold)
+        releaseFeedback()
         if (held) onDragStateChanged?.invoke(false)
         held = false
         super.onDetachedFromWindow()
@@ -387,19 +410,19 @@ class TrackTrimView @JvmOverloads constructor(
 
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                lastTouchX = event.x
-                downTouchX = event.x
+                lastTouchX = event.rawX
+                val edge = minOf(26f * resources.displayMetrics.density, (endX-startX)/3f)
+                val outside = 6f * resources.displayMetrics.density
                 dragTarget = if (isTrimEnabled) {
                     when {
-                        event.x >= startX - 30f && event.x <= startX + handleWidth + 30f -> DragTarget.LEFT
-                        event.x >= endX - handleWidth - 30f && event.x <= endX + 30f -> DragTarget.RIGHT
-                        event.x > startX + handleWidth && event.x < endX - handleWidth -> DragTarget.CENTER
+                        event.x in (startX-outside)..(startX+edge) -> DragTarget.LEFT
+                        event.x in (endX-edge)..(endX+outside) -> DragTarget.RIGHT
+                        event.x in startX..endX -> DragTarget.CENTER
                         else -> DragTarget.NONE
                     }
                 } else {
                     if (event.x >= startX && event.x <= endX) DragTarget.CENTER else DragTarget.NONE
                 }
-                isDraggingHandle = isTrimEnabled && (dragTarget == DragTarget.LEFT || dragTarget == DragTarget.RIGHT)
                 held = false
                 moved = false
                 downY = event.rawY
@@ -408,7 +431,7 @@ class TrackTrimView @JvmOverloads constructor(
                 oldRight = endTimeMs
                 removeCallbacks(hold)
                 if (dragTarget != DragTarget.NONE) {
-                    if (waitForHold) postDelayed(hold, 1500L)
+                    if (waitForHold) postDelayed(hold, if (dragTarget == DragTarget.CENTER) 700L else 500L)
                     else {
                         held = true
                         parent?.requestDisallowInterceptTouchEvent(true)
@@ -428,8 +451,11 @@ class TrackTrimView @JvmOverloads constructor(
                     return true
                 }
                 if (!isTrimEnabled) return true
-                val dx = event.x - lastTouchX
+                val dx = event.rawX - lastTouchX
                 val dtMs = (dx * msPerPixel).toLong()
+                if (dtMs == 0L) return true
+                val beforeStart = startTimeMs
+                val beforeEnd = endTimeMs
 
                 when (dragTarget) {
                     DragTarget.LEFT -> {
@@ -464,7 +490,8 @@ class TrackTrimView @JvmOverloads constructor(
                     DragTarget.NONE -> {}
                 }
                 
-                lastTouchX = event.x
+                lastTouchX = event.rawX
+                if (beforeStart == startTimeMs && beforeEnd == endTimeMs) return true
                 invalidate()
                 onTrimAdjusting?.invoke(startTimeMs, endTimeMs)
                 onTrimAdjustingWithDelta?.invoke(startTimeMs, endTimeMs, if (dragTarget == DragTarget.LEFT) dtMs else 0L, if (dragTarget == DragTarget.RIGHT) dtMs else 0L)
@@ -477,7 +504,8 @@ class TrackTrimView @JvmOverloads constructor(
                 val editing = held
                 held = false
                 dragTarget = DragTarget.NONE
-                isDraggingHandle = false
+                releaseFeedback()
+                invalidate()
                 if (editing) {
                     parent?.requestDisallowInterceptTouchEvent(false)
                     onDragStateChanged?.invoke(false)
@@ -486,6 +514,7 @@ class TrackTrimView @JvmOverloads constructor(
                     } else if (cancel) {
                         startTimeMs = oldLeft
                         endTimeMs = oldRight
+                        onTrimCancelled?.invoke()
                         invalidate()
                     } else if (moved && (startTimeMs != oldLeft || endTimeMs != oldRight)) {
                         onTrimChanged?.invoke(startTimeMs, endTimeMs, target)

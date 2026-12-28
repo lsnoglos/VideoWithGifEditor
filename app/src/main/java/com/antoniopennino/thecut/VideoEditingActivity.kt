@@ -6290,7 +6290,6 @@ class VideoEditingActivity : AppCompatActivity() {
         initialScrollX = timelineHorizontalScroll.scrollX
 
         timelineHorizontalScroll.requestDisallowInterceptTouchEvent(true)
-        view.performAppHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
 
         view.animate()
             .scaleX(1.05f)
@@ -6755,7 +6754,8 @@ class VideoEditingActivity : AppCompatActivity() {
             trackTrimView.maxDurationMs = stretchedMaxDurationMs
             trackTrimView.customMsPerPixel = 1.0f / pixelsPerMs
             trackTrimView.isSelectedTrack = (selectedVideoIndex == index)
-            trackTrimView.isTrimEnabled = (selectedVideoIndex == index)
+            trackTrimView.isTrimEnabled = true
+            trackTrimView.onTrimCancelled = { viewModel.project.value?.let { renderTracks(it) } }
             
             // Set the full untrimmed width on TrackTrimView and offset it
             val trackWidth = (stretchedMaxDurationMs * pixelsPerMs).toInt()
@@ -6789,62 +6789,32 @@ class VideoEditingActivity : AppCompatActivity() {
             }
             
             trackTrimView.onTrimAdjustingWithDelta = { startMs, endMs, deltaL, deltaR ->
-                val rawStart = (startMs * item.speed).toLong()
-                val rawEnd = (endMs * item.speed).toLong()
-                val sequenceItems = getSequenceItems()
-                val clipStartGlobal = sequenceItems.take(index).sumOf { it.trimmedDurationMs }
-                if (deltaL != 0L) {
-                    seekToGlobalPosition(clipStartGlobal + rawStart)
-                } else if (deltaR != 0L) {
-                    seekToGlobalPosition(clipStartGlobal + rawEnd)
-                }
-
-                trackTrimView.layoutParams = (trackTrimView.layoutParams as FrameLayout.LayoutParams).apply {
-                    leftMargin = -(startMs * pixelsPerMs).toInt()
-                }
-
-                val rv = segmentView.findViewById<RecyclerView>(R.id.segmentFrameRecyclerView)
-                (rv.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(0, -(startMs * pixelsPerMs).toInt())
-
-                if (deltaL != 0L) {
-                    val deltaPx = (deltaL * pixelsPerMs).toInt()
-                    timelineHorizontalScroll.scrollBy(deltaPx, 0)
-                }
-
-                val currentTrimmedDur = (rawEnd - rawStart)
-                val newSegmentWidth = (currentTrimmedDur * pixelsPerMs).toInt()
-                
+                val sequence = getSequenceItems()
+                val clipStart = sequence.take(index).sumOf { it.trimmedDurationMs }
+                val leftShift = ((startMs-stretchedTrimStartMs)*pixelsPerMs).toInt()
+                val newWidth = ((endMs-startMs)*pixelsPerMs).toInt().coerceAtLeast(1)
+                // Keep the opposite handle still until the sequence closes up on release.
                 segmentView.layoutParams = (segmentView.layoutParams as FrameLayout.LayoutParams).apply {
-                    width = newSegmentWidth
+                    width = newWidth
+                    leftMargin = segmentLeft + leftShift
                 }
-                segmentView.requestLayout()
-
-                var runningLeft = (clipStartGlobal * pixelsPerMs).toInt() + newSegmentWidth
-                for (i in (index + 1) until activeSegmentViews.size) {
-                    val nextSegView = activeSegmentViews.getOrNull(i) ?: continue
-                    val itemDur = sequenceItems.getOrNull(i)?.trimmedDurationMs ?: 0L
-                    nextSegView.layoutParams = (nextSegView.layoutParams as FrameLayout.LayoutParams).apply {
-                        leftMargin = runningLeft
+                trackTrimView.layoutParams = (trackTrimView.layoutParams as FrameLayout.LayoutParams).apply {
+                    leftMargin = -(startMs*pixelsPerMs).toInt()
+                }
+                (rv.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(0, -(startMs*pixelsPerMs).toInt())
+                if (deltaL != 0L || deltaR != 0L) {
+                    val edge = if (deltaL != 0L) startMs else endMs-1
+                    val offset = (edge-stretchedTrimStartMs).coerceIn(0L,(item.trimmedDurationMs-1).coerceAtLeast(0L))
+                    seekToGlobalPosition(clipStart+offset)
+                }
+                var nextLeft = segmentLeft + leftShift + newWidth
+                for (i in (index+1) until activeSegmentViews.size) {
+                    val next = activeSegmentViews[i]
+                    next.layoutParams = (next.layoutParams as FrameLayout.LayoutParams).apply {
+                        leftMargin = nextLeft
                     }
-                    nextSegView.requestLayout()
-                    runningLeft += (itemDur * pixelsPerMs).toInt()
+                    nextLeft += next.layoutParams.width
                 }
-
-                val newTotalDuration = sequenceItems.mapIndexed { idx, it ->
-                    if (idx == index) currentTrimmedDur else it.trimmedDurationMs
-                }.sum()
-                val newTimelineWidth = (newTotalDuration * pixelsPerMs).toInt()
-                
-                timeRulerView.layoutParams = timeRulerView.layoutParams.apply {
-                    width = newTimelineWidth
-                }
-                timeRulerView.setVideoDuration(newTotalDuration)
-                timeRulerView.requestLayout()
-
-                sequenceTrackContainer.layoutParams = sequenceTrackContainer.layoutParams.apply {
-                    width = newTimelineWidth
-                }
-                sequenceTrackContainer.requestLayout()
             }
 
             trackTrimView.onTrimChanged = { startMs, endMs, _ ->
@@ -6903,10 +6873,10 @@ class VideoEditingActivity : AppCompatActivity() {
                     btnTransition.setImageResource(R.drawable.ic_add_24)
                 }
                 
-                val transitionWidth = 24.dpToPx()
+                val transitionWidth = 22.dpToPx()
                 val transParams = FrameLayout.LayoutParams(transitionWidth, transitionWidth).apply {
                     leftMargin = segmentLeft - transitionWidth / 2
-                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    gravity = android.view.Gravity.TOP
                 }
                 transitionViewsToLayout.add(Pair(transitionView, transParams))
                 transitionView.setOnClickListener {
