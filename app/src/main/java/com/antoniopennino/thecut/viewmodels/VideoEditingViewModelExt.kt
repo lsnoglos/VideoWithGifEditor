@@ -273,7 +273,7 @@ fun VideoEditingViewModel.splitVideoSegment(index: Int, localSplitTimeMs: Long, 
             val proxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
             
             val mergeIdx = newOps.indexOfFirst { it is EditOperation.Merge }
-            val newItem = EditOperation.MergeItem(sourceUri, sourceDuration, trimStartMs = localSplitTimeMs, trimEndMs = oldEndMs, speed = speed, isReversed = isReversed, isMirrored = isMirrored, maskConfig = maskConfig, proxyUri = proxyUri)
+            val newItem = EditOperation.MergeItem(sourceUri, sourceDuration, trimStartMs = localSplitTimeMs, trimEndMs = oldEndMs, speed = speed, isReversed = isReversed, isMirrored = isMirrored, maskConfig = maskConfig, proxyUri = proxyUri, proxyOffsetMs = if (proxyUri != null) ((localSplitTimeMs-currentTrim.startMs)/speed).toLong() else 0L)
             if (mergeIdx != -1) {
                 val mergeOp = newOps[mergeIdx] as EditOperation.Merge
                 val items = mergeOp.items.toMutableList()
@@ -291,9 +291,30 @@ fun VideoEditingViewModel.splitVideoSegment(index: Int, localSplitTimeMs: Long, 
                 if (targetIndex >= 0 && targetIndex < items.size) {
                     val item = items[targetIndex]
                     items[targetIndex] = item.copy(trimEndMs = localSplitTimeMs)
-                    items.add(targetIndex + 1, item.copy(trimStartMs = localSplitTimeMs))
+                    items.add(targetIndex + 1, item.copy(trimStartMs = localSplitTimeMs,
+                        proxyOffsetMs = if (item.proxyUri != null) item.proxyOffsetMs +
+                            ((localSplitTimeMs-item.trimStartMs)/item.speed).toLong() else 0L))
                     newOps[mergeIdx] = mergeOp.copy(items = items)
                 }
+            }
+        }
+        // A split keeps the same framing and effects on both sides.
+        for ((position, op) in ops.withIndex()) {
+            when (op) {
+                is EditOperation.Adjust -> if (op.index >= index) {
+                    if (op.index == index) newOps.add(op.copy(index=index+1,id=java.util.UUID.randomUUID().toString()))
+                    else newOps[position] = op.copy(index=op.index+1)
+                }
+                is EditOperation.ColorFilter -> if (op.index >= index) {
+                    if (op.index == index) newOps.add(op.copy(index=index+1,id=java.util.UUID.randomUUID().toString()))
+                    else newOps[position] = op.copy(index=op.index+1)
+                }
+                is EditOperation.MuteClip -> if (op.index >= index) {
+                    if (op.index == index) newOps.add(op.copy(index=index+1,id=java.util.UUID.randomUUID().toString()))
+                    else newOps[position] = op.copy(index=op.index+1)
+                }
+                is EditOperation.Transition -> if (op.index >= index) newOps[position] = op.copy(index=op.index+1)
+                else -> Unit
             }
         }
         newOps

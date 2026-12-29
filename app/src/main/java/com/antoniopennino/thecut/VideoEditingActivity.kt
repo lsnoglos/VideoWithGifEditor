@@ -1733,7 +1733,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         val r = android.media.MediaMetadataRetriever()
                         try {
                             r.setDataSource(this@VideoEditingActivity,item.proxyUri ?: item.uri)
-                            val ms = if (item.proxyUri == null) item.trimStartMs+local else local
+                            val ms = if (item.proxyUri == null) item.trimStartMs+local else item.proxyOffsetMs+local
                             r.getFrameAtTime(ms*1000,android.media.MediaMetadataRetriever.OPTION_CLOSEST)
                         } finally { r.release() }
                     }
@@ -1778,6 +1778,10 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         if (frame == null) {
             framedPreview = false
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            playerView.layoutParams = FrameLayout.LayoutParams(-1,-1,Gravity.CENTER)
+            playerView.translationX = 0f
+            playerView.translationY = 0f
             val crop = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
             if (crop == null) resetCropPreview() else applyCropPreview(crop.aspectRatio)
             return
@@ -2462,7 +2466,9 @@ class VideoEditingActivity : AppCompatActivity() {
                     exportDelegate.updateExportProgress(uiState.exportProgress)
                 } else {
                     val emptyStateVisible = findViewById<View>(R.id.emptyProjectState)?.visibility == View.VISIBLE
-                    if (isImportLoading || (!isVideoLoaded && !emptyStateVisible)) {
+                    if (preparingBatch) {
+                        loadingScreen.visibility = View.VISIBLE
+                    } else if (isImportLoading || (!isVideoLoaded && !emptyStateVisible)) {
                         showLoading(getString(R.string.loading), getString(R.string.loading_tag))
                     } else {
                         hideLoading()
@@ -2893,7 +2899,7 @@ class VideoEditingActivity : AppCompatActivity() {
             playerLp.height = fullHeight.toInt()
             playerLp.gravity = Gravity.TOP or Gravity.START
             playerView.layoutParams = playerLp
-            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
 
             playerView.translationX = -fullWidth * xFrac
             playerView.translationY = -fullHeight * yFrac
@@ -4664,7 +4670,7 @@ class VideoEditingActivity : AppCompatActivity() {
         val project = viewModel.project.value ?: return
         val currentMergeOp = project.operations.find { it is com.antoniopennino.thecut.models.EditOperation.Merge } as? com.antoniopennino.thecut.models.EditOperation.Merge ?: return
         val updatedItems = currentMergeOp.items.toMutableList()
-        updatedItems[index - 1] = newItem
+        updatedItems[index - 1] = newItem.copy(proxyOffsetMs = 0L)
         val newMergeOp = currentMergeOp.copy(items = updatedItems)
         viewModel.updateOperation(newMergeOp)
         viewModel.project.value?.let { renderTracks(it) }
@@ -4793,7 +4799,8 @@ class VideoEditingActivity : AppCompatActivity() {
         
         // Calculate the local split time inside the clip's own timeline
         val localOffset = globalPos - clipStartGlobal
-        val localSplitTimeMs = item.trimStartMs + localOffset
+        val localSplitTimeMs = item.trimStartMs + Math.round(localOffset * item.speed.toDouble())
+        if (localSplitTimeMs <= item.trimStartMs || localSplitTimeMs >= item.trimEndMs) return
         
         viewModel.splitVideoSegment(index, localSplitTimeMs, item.uri, item.durationMs)
         selectedVideoIndex = null
@@ -4964,77 +4971,89 @@ class VideoEditingActivity : AppCompatActivity() {
         picker.show(supportFragmentManager, "MediaPickerBottomSheet")
     }
 
+    private var preparingBatch = false
+
     private fun processMergeVideoUris(selectedVideoUris: List<Uri>) {
-        if (selectedVideoUris.isEmpty()) return
-        showLoading("Preparando archivos…")
-        isImportLoading = true
+        if (selectedVideoUris.isEmpty() || preparingBatch) return
         lifecycleScope.launch {
-            val mergeItems = withContext(Dispatchers.IO) {
-                selectedVideoUris.mapNotNull { uri ->
-                    if (isAnimatedGifUri(uri)) {
-                        try {
-                            val (prepared, duration) = prepareGifForTimeline(uri)
-                            com.antoniopennino.thecut.models.EditOperation.MergeItem(
-                                uri = prepared, durationMs = duration,
-                                trimStartMs = 0L, trimEndMs = duration, isImage = false
-                            )
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.e(TAG, "No se pudo preparar el GIF", e)
-                            null
-                        }
-                    } else if (isImageUri(uri)) {
-                        val ext = if (uri.path?.endsWith(".png", true) == true) ".png" else ".jpg"
-                        val cachedFile = copyContentUriToTempFile(uri, "merge_image", ext)
-                        val itemUri = if (cachedFile != null) Uri.fromFile(cachedFile) else uri
-                        com.antoniopennino.thecut.models.EditOperation.MergeItem(
-                            uri = itemUri,
-                            durationMs = 5000L,
-                            trimStartMs = 0L,
-                            trimEndMs = 5000L,
-                            isImage = true
-                        )
-                    } else {
-                        val tempFile = copyContentUriToTempFile(uri, "merge_video", ".mp4")
-                        if (tempFile != null) {
-                            val tempUri = Uri.fromFile(tempFile)
-                            val duration = try {
-                                val retriever = MediaMetadataRetriever()
-                                try {
-                                    retriever.setDataSource(tempFile.absolutePath)
-                                    val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                    durStr?.toLong() ?: 0L
-                                } finally {
-                                    retriever.release()
-                                }
-                            } catch (e: Exception) {
-                                0L
-                            }
-                            val isImg = isImageUri(uri) || duration <= 0L
-                            val itemDur = if (isImg) 5000L else duration
-                            com.antoniopennino.thecut.models.EditOperation.MergeItem(
-                                uri = tempUri,
-                                durationMs = itemDur,
-                                trimStartMs = 0L,
-                                trimEndMs = if (isImg) 5000L else itemDur,
-                                isImage = isImg
-                            )
-                        } else null
-                    }
-                }
-            }
-            if (mergeItems.isNotEmpty()) {
-                isImportLoading = true
-                showLoading("Importing media...")
-                viewModel.addMergeOperation(mergeItems)
-                Toast.makeText(this@VideoEditingActivity, getString(R.string.str_toast_clips_added, mergeItems.size), Toast.LENGTH_SHORT).show()
-            } else {
-                isImportLoading = false
-                hideLoading()
-                Toast.makeText(this@VideoEditingActivity, R.string.toast_failed_to_load_selected_video, Toast.LENGTH_SHORT).show()
+            preparingBatch = true
+            try {
+                appendMedia(selectedVideoUris, 0)
+            } finally {
+                preparingBatch = false
+                viewModel.project.value?.let { renderTracks(it) }
             }
         }
+    }
+
+    private suspend fun appendMedia(selectedVideoUris: List<Uri>, previous: Int) {
+        if (selectedVideoUris.isEmpty()) return
+        isImportLoading = true
+        val total = selectedVideoUris.size + previous
+        val mergeItems = withContext(Dispatchers.IO) {
+            selectedVideoUris.mapIndexedNotNull { index, uri ->
+                withContext(Dispatchers.Main) {
+                    showLoading("Preparando archivo ${previous+index+1} de $total…")
+                }
+                if (isAnimatedGifUri(uri)) {
+                    try {
+                        val (prepared, duration) = prepareGifForTimeline(uri)
+                        com.antoniopennino.thecut.models.EditOperation.MergeItem(
+                            uri = prepared, durationMs = duration,
+                            trimStartMs = 0L, trimEndMs = duration, isImage = false
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "No se pudo preparar el GIF", e)
+                        null
+                    }
+                } else if (isImageUri(uri)) {
+                    val ext = if (uri.path?.endsWith(".png", true) == true) ".png" else ".jpg"
+                    val cachedFile = copyContentUriToTempFile(uri, "merge_image", ext)
+                    val itemUri = if (cachedFile != null) Uri.fromFile(cachedFile) else uri
+                    com.antoniopennino.thecut.models.EditOperation.MergeItem(
+                        uri = itemUri,
+                        durationMs = 5000L,
+                        trimStartMs = 0L,
+                        trimEndMs = 5000L,
+                        isImage = true
+                    )
+                } else {
+                    val tempFile = copyContentUriToTempFile(uri, "merge_video", ".mp4")
+                    if (tempFile != null) {
+                        val tempUri = Uri.fromFile(tempFile)
+                        val duration = try {
+                            val retriever = MediaMetadataRetriever()
+                            try {
+                                retriever.setDataSource(tempFile.absolutePath)
+                                val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                durStr?.toLong() ?: 0L
+                            } finally {
+                                retriever.release()
+                            }
+                        } catch (e: Exception) {
+                            0L
+                        }
+                        val isImg = isImageUri(uri) || duration <= 0L
+                        val itemDur = if (isImg) 5000L else duration
+                        com.antoniopennino.thecut.models.EditOperation.MergeItem(
+                            uri = tempUri,
+                            durationMs = itemDur,
+                            trimStartMs = 0L,
+                            trimEndMs = if (isImg) 5000L else itemDur,
+                            isImage = isImg
+                        )
+                    } else null
+                }
+            }
+        }
+        if (mergeItems.isNotEmpty()) {
+            showLoading("Creando la línea de tiempo…")
+            viewModel.addMergeOperation(mergeItems)
+        }
+        val failed = selectedVideoUris.size - mergeItems.size
+        if (failed > 0) Toast.makeText(this,"Archivos que no se pudieron importar: $failed",Toast.LENGTH_LONG).show()
     }
 
     private fun handleMainSelectedVideo(uri: Uri, rest: List<Uri> = emptyList()) {
@@ -6127,10 +6146,12 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun initializeVideoData(rest: List<Uri> = emptyList()) {
         lifecycleScope.launch {
+            preparingBatch = rest.isNotEmpty()
             try {
                 val originalUri = videoUri ?: return@launch
+                if (preparingBatch) showLoading("Preparando archivo 1 de ${rest.size+1}…")
                 val targetUri = if (isAnimatedGifUri(originalUri)) {
-                    showLoading("Preparando GIF animado…")
+                    if (!preparingBatch) showLoading("Preparando GIF animado…")
                     withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri).first }
                 } else originalUri
                 val isImg = isImageUri(targetUri)
@@ -6200,8 +6221,10 @@ class VideoEditingActivity : AppCompatActivity() {
 
                         // Now load it into ExoPlayer
                         val mediaItem = com.google.android.exoplayer2.MediaItem.fromUri(Uri.fromFile(tempInputFile))
-                        player.setMediaItem(mediaItem)
-                        player.prepare()
+                        if (!preparingBatch) {
+                            player.setMediaItem(mediaItem)
+                            player.prepare()
+                        }
                     } else {
                         showError("Could not process the selected video file.")
                         isImportLoading = false
@@ -6210,7 +6233,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         finish()
                     }
                 }
-                if (!isFinishing && rest.isNotEmpty()) processMergeVideoUris(rest)
+                if (!isFinishing && rest.isNotEmpty()) appendMedia(rest,1)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6219,6 +6242,9 @@ class VideoEditingActivity : AppCompatActivity() {
                 isVideoLoaded = true
                 loadingScreen.visibility = View.GONE
                 finish()
+            } finally {
+                preparingBatch = false
+                if (!isFinishing && rest.isNotEmpty()) viewModel.project.value?.let { renderTracks(it) }
             }
         }
     }
@@ -6400,6 +6426,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun performRenderTracks(project: VideoProject) {
+        if (preparingBatch) return
         activeRenderJobs.forEach { it.cancel() }
         activeRenderJobs.clear()
         activeSegmentViews.clear()
@@ -6433,7 +6460,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         timelineController.renderKeyframeTracks(project.operations, editingDuration)
 
-        if (activeExtractionCount == 0 && isImportLoading) {
+        if (!preparingBatch && activeExtractionCount == 0 && isImportLoading) {
             isImportLoading = false
             loadingScreen.visibility = View.GONE
         }
@@ -6560,7 +6587,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     val clipStartUs: Long
                     val videoUri: Uri
                     if (item.proxyUri != null) {
-                        clipStartUs = offsetInVideoMs * 1000L
+                        clipStartUs = (item.proxyOffsetMs + offsetInVideoMs) * 1000L
                         videoUri = item.proxyUri
                     } else if (item.scrubProxyUri != null) {
                         clipStartUs = (item.trimStartMs + offsetInVideoMs) * 1000L
@@ -7339,7 +7366,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         activeExtractionUris.add(uri)
         activeExtractionCount++
-        if (isImportLoading) {
+        if (isImportLoading && !preparingBatch) {
             showLoading(getString(R.string.loading), getString(R.string.loading_tag))
         }
 
@@ -7373,7 +7400,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         val progressPercent = ((i + 1) * 100) / frameCount
                         withContext(Dispatchers.Main) {
                             adapter.addFrame(finalBitmap)
-                            if (isImportLoading) {
+                            if (isImportLoading && !preparingBatch) {
                                 updateLoadingProgress(progressPercent)
                             }
                         }
@@ -7398,7 +7425,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         activeExtractionCount--
                         if (activeExtractionCount <= 0) {
                             activeExtractionCount = 0
-                            if (isImportLoading) {
+                            if (isImportLoading && !preparingBatch) {
                                 isImportLoading = false
                                 loadingScreen.visibility = View.GONE
                             }

@@ -779,7 +779,24 @@ class VideoEditingViewModel : ViewModel() {
         var outputDuration: Double? = null
         val reverseOp = operations.filterIsInstance<EditOperation.ReverseMain>().lastOrNull()
         val speedOp = operations.filterIsInstance<EditOperation.SpeedMain>().lastOrNull()
-        val finalProxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
+        // Export forward clips from their original time range. Only reverse
+        // proxies already contain the final playback timing.
+        val finalProxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri
+        val mainRate = speedOp?.speed ?: 1f
+        fun tempo(rate: Float): String {
+            var remaining = rate
+            val filters = mutableListOf<String>()
+            while (remaining < 0.5f) {
+                filters.add("atempo=0.5")
+                remaining *= 2f
+            }
+            while (remaining > 2f) {
+                filters.add("atempo=2")
+                remaining /= 2f
+            }
+            filters.add("atempo=$remaining")
+            return filters.joinToString(",")
+        }
         
         if (finalProxyUri != null) {
             val proxyPath = resolveUriToPath(finalProxyUri) ?: finalProxyUri.toString()
@@ -819,10 +836,10 @@ class VideoEditingViewModel : ViewModel() {
         val mergeVideoIndices = mutableListOf<Int>()
         if (mergeOp != null) {
             for (item in mergeOp.items) {
-                if (item.proxyUri != null) {
+                if (item.isReversed && item.proxyUri != null) {
                     val proxyPath = item.proxyUri.path ?: item.proxyUri.toString()
                     val duration = item.trimmedDurationMs / 1000.0
-                    cmd.append(" -t $duration -i \"$proxyPath\"")
+                    cmd.append(" -ss ${item.proxyOffsetMs / 1000.0} -t $duration -i \"$proxyPath\"")
                 } else {
                     val videoPath = resolveUriToPath(item.uri) ?: item.uri.toString()
                     val startSecs = item.trimStartMs / 1000.0
@@ -893,8 +910,9 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── MERGE PATH ────────────────────────────────────────────────────────
-        if (mergeOp != null) {
-            val inputCount = 1 + mergeOp.videoUris.size
+        if (mergeOp != null || mainRate != 1f) {
+            val clips = mergeOp?.items.orEmpty()
+            val inputCount = 1 + clips.size
             val filterParts = mutableListOf<String>()
 
             var mainWidth = 1280
@@ -949,18 +967,10 @@ class VideoEditingViewModel : ViewModel() {
             val durationsArray = DoubleArray(inputCount)
             
             hasAudioArray[0] = if (isMainImage) false else hasAudio
-            durationsArray[0] = if (isMainImage) {
-                if (trimOp != null) (trimOp.endMs - trimOp.startMs) / 1000.0 else 5.0
-            } else if (speedOp?.proxyUri != null) {
-                val base = if (trimOp != null) (trimOp.endMs - trimOp.startMs) else sourceDurationMs
-                (base / speedOp.speed) / 1000.0
-            } else if (trimOp != null) {
-                (trimOp.endMs - trimOp.startMs) / 1000.0
-            } else {
-                sourceDurationMs / 1000.0
-            }
+            val mainSpan = if (trimOp != null) trimOp.endMs - trimOp.startMs else sourceDurationMs
+            durationsArray[0] = mainSpan / (1000.0 * mainRate)
 
-            for ((idx, item) in mergeOp.items.withIndex()) {
+            for ((idx, item) in clips.withIndex()) {
                 val path = item.uri.path ?: item.uri.toString()
                 hasAudioArray[idx + 1] = try {
                     val isImage = path.endsWith(".png", ignoreCase = true) || 
@@ -1008,7 +1018,18 @@ class VideoEditingViewModel : ViewModel() {
                 }
                 
                 // 1. Prepare raw video with basic visual filters
-                var preFilters = "setpts=PTS-STARTPTS"
+                val rate = if (i == 0) {
+                    if (finalProxyUri == null) mainRate else 1f
+                } else {
+                    val clip = clips[i-1]
+                    if (clip.isReversed && clip.proxyUri != null) 1f else clip.speed
+                }
+                require(rate.isFinite() && rate > 0f)
+                val span = durationsArray[i]
+                var preFilters = "settb=AVTB,setpts=(PTS-STARTPTS)/$rate"
+                if (span > 0.0) {
+                    preFilters += ",fps=30,tpad=stop_mode=clone:stop=-1,trim=duration=$span"
+                }
                 if (lutFilterExpr != null) preFilters += ",$lutFilterExpr"
                 if (adjustFilterExpr != null) preFilters += ",$adjustFilterExpr"
                 if (isMirrored) preFilters += ",hflip"
@@ -1039,6 +1060,10 @@ class VideoEditingViewModel : ViewModel() {
                 adjustOp?.framing?.let { preFilters += "," + frameFilter(it,mainWidth,mainHeight) }
                 filterParts.add("[$i:v]$preFilters[pre$i]")
 
+                // Frame synchronization in overlay can drop the last frame at EOF.
+                val finishClip = if (span > 0.0)
+                    "fps=30,tpad=stop_mode=clone:stop=-1,trim=duration=$span,setpts=N/(30*TB)"
+                else "fps=30"
                 // 2. Apply background/padding
                 if (bgOp?.type == EditOperation.CanvasBackground.BackgroundType.BLUR) {
                     val blur = bgOp.blurRadius
@@ -1047,14 +1072,14 @@ class VideoEditingViewModel : ViewModel() {
                     filterParts.add("[pre$i]split=2[bg_orig$i][fg_orig$i]")
                     filterParts.add("[bg_orig$i]$bgScale[bg$i]")
                     filterParts.add("[fg_orig$i]$fgScale[fg$i]")
-                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p[norm$i]")
+                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2,setsar=1,$finishClip,format=yuv420p[norm$i]")
                 } else if (bgOp?.type == EditOperation.CanvasBackground.BackgroundType.IMAGE && bgImageIndex != -1) {
                     val bgScale = "scale=$mainWidth:$mainHeight:force_original_aspect_ratio=increase,crop=$mainWidth:$mainHeight"
                     val fgScale = "scale=$mainWidth:$mainHeight:force_original_aspect_ratio=decrease"
                     filterParts.add("[$bgImageIndex:v]$bgScale[bg$i]")
                     filterParts.add("[pre$i]$fgScale[fg$i]")
                     // Use shortest=1 in case the loop goes on forever, but we specified -loop 1 which creates an infinite stream for image
-                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,fps=30,format=yuv420p[norm$i]")
+                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,$finishClip,format=yuv420p[norm$i]")
                 } else {
                     // Default COLOR
                     val color = bgOp?.colorHex ?: "black"
@@ -1062,12 +1087,14 @@ class VideoEditingViewModel : ViewModel() {
                     // Create a solid color background of mainWidth x mainHeight
                     filterParts.add("color=c=$padColor:s=${mainWidth}x${mainHeight}:r=30[bg$i]")
                     filterParts.add("[pre$i]scale=$mainWidth:$mainHeight:force_original_aspect_ratio=decrease[fg$i]")
-                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,fps=30,format=yuv420p[norm$i]")
+                    filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,$finishClip,format=yuv420p[norm$i]")
                 }
 
                 val isClipMuted = operations.filterIsInstance<EditOperation.MuteClip>().find { it.index == i }?.isMuted ?: false
                 if (hasAudioArray[i] && !isClipMuted) {
-                    filterParts.add("[$i:a]asetpts=PTS-STARTPTS,aformat=sample_rates=44100:channel_layouts=stereo[anorm$i]")
+                    val timing = if (rate == 1f) "" else tempo(rate) + ","
+                    val limit = if (span > 0.0) "apad,atrim=duration=$span," else ""
+                    filterParts.add("[$i:a]asetpts=PTS-STARTPTS,$timing${limit}aformat=sample_rates=44100:channel_layouts=stereo[anorm$i]")
                 } else {
                     val d = durationsArray[i]
                     filterParts.add("anullsrc=r=44100:cl=stereo,atrim=duration=$d,asetpts=PTS-STARTPTS[anorm$i]")
@@ -1356,7 +1383,7 @@ class VideoEditingViewModel : ViewModel() {
                 val defaultEncoder = context?.getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
                     ?.getString("default_encoder", "hardware") ?: "hardware"
                 val videoCodec = if (defaultEncoder == "software") "-c:v libx264 -pix_fmt yuv420p" else "-c:v h264_mediacodec -pix_fmt yuv420p -b:v $bitrate"
-                cmd.append(" $videoCodec")
+                cmd.append(" $videoCodec -r ${_exportFps.value}")
                 
                 if (!audioMuted) {
                     cmd.append(" -c:a aac")
