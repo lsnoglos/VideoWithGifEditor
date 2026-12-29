@@ -2463,17 +2463,8 @@ class VideoEditingActivity : AppCompatActivity() {
                 if (uiState.isExporting) {
                     loadingScreen.visibility = View.GONE
                     exportDelegate.updateExportProgress(uiState.exportProgress)
-                } else {
-                    val emptyStateVisible = findViewById<View>(R.id.emptyProjectState)?.visibility == View.VISIBLE
-                    if (preparingBatch) {
-                        loadingScreen.visibility = View.VISIBLE
-                    } else if (isImportLoading || (!isVideoLoaded && !emptyStateVisible)) {
-                        showLoading(getString(R.string.loading), getString(R.string.loading_tag))
-                    } else {
-                        hideLoading()
-                    }
                 }
-
+                // Project edits (including the initial crop) must never reopen an import.
                 exportDelegate.setExportScreenVisible(uiState.isExporting)
 
                 if (::btnUndo.isInitialized && ::btnRedo.isInitialized) {
@@ -5041,6 +5032,15 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private var preparingBatch = false
 
+    private fun finishMediaImport() {
+        preparingBatch = false
+        isImportLoading = false
+        hideLoading()
+        if (!isFinishing && !isDestroyed) {
+            viewModel.project.value?.let { renderTracks(it) }
+        }
+    }
+
     private fun processMergeVideoUris(selectedVideoUris: List<Uri>) {
         if (selectedVideoUris.isEmpty() || preparingBatch) return
         lifecycleScope.launch {
@@ -5048,8 +5048,7 @@ class VideoEditingActivity : AppCompatActivity() {
             try {
                 appendMedia(selectedVideoUris, 0)
             } finally {
-                preparingBatch = false
-                viewModel.project.value?.let { renderTracks(it) }
+                finishMediaImport()
             }
         }
     }
@@ -5652,12 +5651,12 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (isShowingPreview) dismissPreview()
                     }
                     if (state == Player.STATE_READY) {
+                        isVideoLoaded = true
                         pendingProjectRatio?.let { ratio ->
                             pendingProjectRatio = null
                             val bounds = getPresetCropBounds(ratio)
                             viewModel.addCropOperation(ratio, bounds.left, bounds.top, bounds.width(), bounds.height())
                         }
-                        isVideoLoaded = true
                         viewModel.project.value?.let { updateFrameInfo(it) }
                         val totalDuration = getTotalSequenceDuration()
                         customVideoSeeker.setVideoDuration(totalDuration)
@@ -6322,8 +6321,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 loadingScreen.visibility = View.GONE
                 finish()
             } finally {
-                preparingBatch = false
-                if (!isFinishing && rest.isNotEmpty()) viewModel.project.value?.let { renderTracks(it) }
+                finishMediaImport()
             }
         }
     }
@@ -6539,10 +6537,6 @@ class VideoEditingActivity : AppCompatActivity() {
 
         timelineController.renderKeyframeTracks(project.operations, editingDuration)
 
-        if (!preparingBatch && isImportLoading) {
-            isImportLoading = false
-            loadingScreen.visibility = View.GONE
-        }
         updateTimelineAddButtonPosition()
     }
 
