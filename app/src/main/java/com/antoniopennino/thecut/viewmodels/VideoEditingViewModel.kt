@@ -910,7 +910,8 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── MERGE PATH ────────────────────────────────────────────────────────
-        if (mergeOp != null || mainRate != 1f) {
+        if (mergeOp != null || mainRate != 1f ||
+            operations.filterIsInstance<EditOperation.Adjust>().any { !it.framing?.points.isNullOrEmpty() }) {
             val clips = mergeOp?.items.orEmpty()
             val inputCount = 1 + clips.size
             val filterParts = mutableListOf<String>()
@@ -1057,8 +1058,35 @@ class VideoEditingViewModel : ViewModel() {
                     preFilters += ",format=rgba,geq=r='r(X,Y)*($finalAlphaExpr/255)':g='g(X,Y)*($finalAlphaExpr/255)':b='b(X,Y)*($finalAlphaExpr/255)':a='255*($finalAlphaExpr/255)'"
                 }
                 
-                adjustOp?.framing?.let { preFilters += "," + frameFilter(it,mainWidth,mainHeight) }
-                filterParts.add("[$i:v]$preFilters[pre$i]")
+                val frameTrack = adjustOp?.framing
+                val keys = frameTrack?.points.orEmpty()
+                if (keys.size < 2) {
+                    frameTrack?.let { preFilters += "," + frameFilter(it.at(0L),mainWidth,mainHeight) }
+                    filterParts.add("[$i:v]$preFilters[pre$i]")
+                } else {
+                    // Match the preview in source time, including trims and retimed clips.
+                    val start = if (i == 0) trimOp?.startMs ?: 0L else clips[i-1].trimStartMs
+                    val speed = if (i == 0) mainRate else clips[i-1].speed
+                    val crop = operations.filterIsInstance<EditOperation.Crop>().lastOrNull()
+                    val cw = mainWidth * (crop?.wFraction ?: 1f)
+                    val ch = mainHeight * (crop?.hFraction ?: 1f)
+                    fun curve(value: (com.antoniopennino.thecut.models.ClipFrame) -> Float): String {
+                        val result = StringBuilder(value(keys.first().frame).toString())
+                        for ((a,b) in keys.zipWithNext()) {
+                            val delta = value(b.frame)-value(a.frame)
+                            if (delta != 0f) result.append("+($delta)*clip((t*1000*$speed+($start-${a.ms}))/${b.ms-a.ms},0,1)")
+                        }
+                        return result.toString()
+                    }
+                    val wExpr = curve { it.w*cw }
+                    val hExpr = curve { it.h*ch }
+                    val xExpr = curve { it.x*cw + mainWidth*(crop?.xFraction ?: 0f) }
+                    val yExpr = curve { it.y*ch + mainHeight*(crop?.yFraction ?: 0f) }
+                    filterParts.add("[$i:v]$preFilters,split[base$i][motion$i]")
+                    filterParts.add("[base$i]scale=$mainWidth:$mainHeight,drawbox=c=black:t=fill[blank$i]")
+                    filterParts.add("[motion$i]scale=w='max(2,2*round(($wExpr)/2))':h='max(2,2*round(($hExpr)/2))':eval=frame[scaled$i]")
+                    filterParts.add("[blank$i][scaled$i]overlay=x='$xExpr':y='$yExpr':shortest=1,setsar=1[pre$i]")
+                }
 
                 // Frame synchronization in overlay can drop the last frame at EOF.
                 val finishClip = if (span > 0.0)

@@ -673,21 +673,15 @@ class FFmpegRenderEngine(private val context: Context) {
     suspend fun generateVideoFromGif(
         gifUri: Uri,
         durationMs: Long,
-        outputPath: String
+        outputPath: String,
+        progress: (Int) -> Unit = {}
     ): RenderResult {
         val gifPath = resolveUriToFilePath(gifUri, forceCopy = true)
-            ?: return RenderResult.Failure("Could not read GIF file. URI: $gifUri")
-        val durationSecs = durationMs / 1000f
+            ?: return RenderResult.Failure("No se pudo leer el GIF")
+        // Decode once, scale before duplication and avoid encoding a silent audio stream.
+        val command = "-y -f gif -ignore_loop 1 -i \"$gifPath\" -vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=20,tpad=stop_mode=clone:stop=-1\" -t ${durationMs/1000.0} -c:v libx264 -preset ultrafast -crf 18 -g 20 -pix_fmt yuv420p -an \"$outputPath\""
+        return exportFinal(command, durationMs / 1000.0, progress)
 
-        // ignore_loop 0 loops the gif infinitely. We then add a silent audio track and limit duration.
-        // Try hardware encoder first for fast generation.
-        val command = "-y -f gif -ignore_loop 0 -i \"$gifPath\" -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf \"fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2,tpad=stop_mode=clone:stop=-1\" -c:v h264_mediacodec -b:v 4M -t $durationSecs -pix_fmt yuv420p -c:a aac \"$outputPath\""
-        val hardwareResult = executeCommand(command)
-        if (hardwareResult is RenderResult.Failure) {
-            val softwareCommand = command.replace("-c:v h264_mediacodec -b:v 4M", "-c:v libx264 -preset veryfast -crf 23")
-            return executeCommand(softwareCommand)
-        }
-        return hardwareResult
     }
 
     /**

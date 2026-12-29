@@ -500,4 +500,31 @@ val EditOperation.id: String
 
 /** Position and extent in units of the visible project frame. */
 data class ClipFrame(val x: Float = 0f, val y: Float = 0f,
-    val w: Float = 1f, val h: Float = 1f) : Serializable
+    val w: Float = 1f, val h: Float = 1f,
+    val points: List<FramePoint>? = null) : Serializable {
+    fun at(ms: Long): ClipFrame {
+        val keys = points?.takeIf { it.isNotEmpty() } ?: return this
+        val i = keys.indexOfFirst { it.ms >= ms }
+        if (i < 0) return keys.last().frame
+        if (i == 0) return keys.first().frame
+        val a = keys[i-1]
+        val b = keys[i]
+        val t = (ms-a.ms).toFloat() / (b.ms-a.ms)
+        fun mix(x: Float,y: Float) = x+(y-x)*t
+        return ClipFrame(mix(a.frame.x,b.frame.x),mix(a.frame.y,b.frame.y),
+            mix(a.frame.w,b.frame.w),mix(a.frame.h,b.frame.h))
+    }
+
+    fun edit(ms: Long, value: ClipFrame, tolerance: Long, toggle: Boolean = false): ClipFrame {
+        val flat = value.copy(points=null)
+        if (!toggle && points.isNullOrEmpty()) return flat
+        val keys = points.orEmpty().toMutableList()
+        val hit = keys.minByOrNull { kotlin.math.abs(it.ms-ms) }
+            ?.takeIf { kotlin.math.abs(it.ms-ms) <= tolerance }
+        if (hit != null) keys.remove(hit)
+        if (!toggle || hit == null) keys.add(FramePoint(hit?.ms ?: ms,flat))
+        return flat.copy(points=keys.sortedBy { it.ms }.ifEmpty { null })
+    }
+}
+
+data class FramePoint(val ms: Long, val frame: ClipFrame) : Serializable

@@ -192,7 +192,6 @@ class VideoEditingActivity : AppCompatActivity() {
     private var pendingRenderRunnable: Runnable? = null
     private var isVideoLoaded = false
     private var isImportLoading = true
-    private var activeExtractionCount = 0
     private var chunkDurationsMs = listOf<Long>()
     private var originalMainVideoDurationMs: Long = 0L
     private var primaryVideoAspectRatio: Float = 0f
@@ -201,7 +200,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private var lastActiveClipIndexForBlur: Int = 0
     private var currentBlurJob: Job? = null
     
-    private val activeExtractionUris = mutableSetOf<Uri>()
+    private val thumbnailLocks = Array(16) { kotlinx.coroutines.sync.Mutex() }
     private val frameExtractionSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private val frameCache = object : android.util.LruCache<Uri, List<Bitmap>>(15) {
         override fun entryRemoved(evicted: Boolean, key: Uri?, oldValue: List<Bitmap>?, newValue: List<Bitmap>?) {
@@ -2656,6 +2655,12 @@ class VideoEditingActivity : AppCompatActivity() {
      * The frame follows the crop used by export. One finger pans the source;
      * two fingers change the crop size without changing its aspect ratio.
      */
+    private var frameDiamond: TextView? = null
+    private var adjustingFrame = false
+    private fun EditOperation.MergeItem.frameTime(local: Long) =
+        trimStartMs + (local.coerceIn(0L,trimmedDurationMs)*speed).toLong()
+    private fun EditOperation.MergeItem.frameTolerance() = (50*speed).toLong().coerceAtLeast(1L)
+
     private fun setupDirectFrameAdjustment() {
         val parent = canvasContainer.parent as? FrameLayout ?: return
         val density = resources.displayMetrics.density
@@ -2679,6 +2684,20 @@ class VideoEditingActivity : AppCompatActivity() {
         val insertAt = parent.indexOfChild(canvasContainer) + 1
         parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        val diamond = TextView(this).apply {
+            text = "◇+"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundResource(R.drawable.rounded_time_bg)
+            contentDescription = "Añadir o quitar punto de encuadre"
+        }
+        frameDiamond = diamond
+        parent.addView(diamond, FrameLayout.LayoutParams((56*density).toInt(),(44*density).toInt(),
+            Gravity.TOP or Gravity.END).apply { setMargins(0,(10*density).toInt(),(12*density).toInt(),0) })
+        var sourceMs = 0L
+        var tolerance = 0L
+        var track: ClipFrame? = null
         var index = -1
         var image = false
         var ratio = 1f
@@ -2709,6 +2728,72 @@ class VideoEditingActivity : AppCompatActivity() {
                 return true
             }
         })
+        fun capture(): Boolean {
+            val w = canvasContainer.width.toFloat()
+            val h = canvasContainer.height.toFloat()
+            if (w <= 0 || h <= 0 || !::player.isInitialized) return false
+            val items = getSequenceItems()
+            var pos = getGlobalPosition()
+            index = items.indexOfFirst {
+                if (pos < it.trimmedDurationMs) true else {
+                    pos -= it.trimmedDurationMs
+                    false
+                }
+            }
+            if (index < 0 && pos == 0L && items.isNotEmpty()) {
+                index = items.lastIndex
+                pos = items.last().trimmedDurationMs
+            }
+            val item = items.getOrNull(index) ?: return false
+            sourceMs = item.frameTime(pos)
+            tolerance = item.frameTolerance()
+            player.pause()
+            image = item.isImage || isImageUri(item.uri)
+            val drawable = photoSequencePreviewImageView?.drawable
+            val video = player.videoSize
+            val sourceRatio = when {
+                image && drawable != null && drawable.intrinsicHeight > 0 ->
+                    drawable.intrinsicWidth.toFloat()/drawable.intrinsicHeight
+                !image && video.height > 0 -> video.width*video.pixelWidthHeightRatio/video.height
+                else -> primaryVideoAspectRatio
+            }
+            ratio = (sourceRatio*h/w).coerceIn(0.05f,20f)
+            val ops = viewModel.project.value?.operations.orEmpty()
+            track = ops.filterIsInstance<EditOperation.Adjust>().find { it.index == index }?.framing
+            saved = track?.at(sourceMs)
+            val crop = ops.filterIsInstance<EditOperation.Crop>().lastOrNull()
+            current = saved ?: defaultClipFrame(ratio,image,crop)
+            return true
+        }
+        diamond.setOnLongClickListener {
+            if (!capture()) return@setOnLongClickListener false
+            val item = getSequenceItems()[index]
+            val base = current.copy(points=null)
+            val zoom = ClipFrame(base.x-base.w*0.1f,base.y-base.h*0.1f,base.w*1.2f,base.h*1.2f)
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Animación · reemplazar puntos del clip")
+                .setItems(arrayOf("Acercar 20 %","Alejar","Acercar y volver","Dejar encuadre fijo")) { _, choice ->
+                    val first = item.trimStartMs
+                    val last = item.trimEndMs
+                    var result = base
+                    if (choice != 3 && last > first) {
+                        result = base.edit(first,if (choice == 1) zoom else base,0L,true)
+                        if (choice == 2 && last-first > 1) result = result.edit((first+last)/2,zoom,0L,true)
+                        result = result.edit(last,if (choice == 0) zoom else base,0L,true)
+                    }
+                    viewModel.setClipFrame(index,result)
+                    previewFrame(result.at(sourceMs),image)
+                }.setNegativeButton("Cancelar",null).show()
+            true
+        }
+        diamond.setOnClickListener {
+            if (capture()) {
+                val next = (track ?: current).edit(sourceMs,current,tolerance,true)
+                viewModel.setClipFrame(index,next)
+                previewFrame(next.at(sourceMs),image)
+                diamond.text = if (next.points.orEmpty().any { it.ms == sourceMs }) "◆−" else "◇+"
+            }
+        }
         touchLayer.setOnTouchListener { _, event ->
             if (cropEditingToolbar?.visibility == View.VISIBLE || isKeyframeEditingMode ||
                 draggableTextOverlay?.visibility == View.VISIBLE ||
@@ -2724,29 +2809,8 @@ class VideoEditingActivity : AppCompatActivity() {
             val y = event.y-canvasContainer.top
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                 if (x !in 0f..w || y !in 0f..h) return@setOnTouchListener false
-                val items = getSequenceItems()
-                var pos = getGlobalPosition()
-                index = items.indexOfFirst {
-                    val hit = pos < it.trimmedDurationMs
-                    pos -= it.trimmedDurationMs
-                    hit
-                }
-                val item = items.getOrNull(index) ?: return@setOnTouchListener false
-                player.pause()
-                image = item.isImage || isImageUri(item.uri)
-                val drawable = photoSequencePreviewImageView?.drawable
-                val video = player.videoSize
-                val sourceRatio = when {
-                    image && drawable != null && drawable.intrinsicHeight > 0 ->
-                        drawable.intrinsicWidth.toFloat()/drawable.intrinsicHeight
-                    !image && video.height > 0 -> video.width*video.pixelWidthHeightRatio/video.height
-                    else -> primaryVideoAspectRatio
-                }
-                ratio = (sourceRatio*h/w).coerceIn(0.05f,20f)
-                val ops = viewModel.project.value?.operations.orEmpty()
-                saved = ops.filterIsInstance<EditOperation.Adjust>().find { it.index == index }?.framing
-                val crop = ops.filterIsInstance<EditOperation.Crop>().lastOrNull()
-                current = saved ?: defaultClipFrame(ratio,image,crop)
+                if (!capture()) return@setOnTouchListener false
+                adjustingFrame = true
                 lastX=x
                 lastY=y
                 dragging=false
@@ -2782,8 +2846,12 @@ class VideoEditingActivity : AppCompatActivity() {
                     lastY=event.getY(remaining)-canvasContainer.top
                     lastSpan=0f
                 }
-                MotionEvent.ACTION_UP -> if (changed && current != saved) viewModel.setClipFrame(index,current)
-                MotionEvent.ACTION_CANCEL -> if (changed) previewFrame(saved,image)
+                MotionEvent.ACTION_UP -> {
+                    adjustingFrame = false
+                    if (changed && current != saved) viewModel.setClipFrame(index,
+                        (track ?: current).edit(sourceMs,current,tolerance))
+                }
+                MotionEvent.ACTION_CANCEL -> { adjustingFrame = false; if (changed) previewFrame(saved,image) }
             }
             true
         }
@@ -4993,11 +5061,11 @@ class VideoEditingActivity : AppCompatActivity() {
         val mergeItems = withContext(Dispatchers.IO) {
             selectedVideoUris.mapIndexedNotNull { index, uri ->
                 withContext(Dispatchers.Main) {
-                    showLoading("Preparando archivo ${previous+index+1} de $total…")
+                    showLoading("Preparando archivo ${previous+index+1} de $total…", initialPercent = (previous+index)*100/total)
                 }
                 if (isAnimatedGifUri(uri)) {
                     try {
-                        val (prepared, duration) = prepareGifForTimeline(uri)
+                        val (prepared, duration) = prepareGifForTimeline(uri, previous+index, total)
                         com.antoniopennino.thecut.models.EditOperation.MergeItem(
                             uri = prepared, durationMs = duration,
                             trimStartMs = 0L, trimEndMs = duration, isImage = false
@@ -5049,7 +5117,7 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         }
         if (mergeItems.isNotEmpty()) {
-            showLoading("Creando la línea de tiempo…")
+            showLoading("Creando la línea de tiempo…", initialPercent = 100)
             viewModel.addMergeOperation(mergeItems)
         }
         val failed = selectedVideoUris.size - mergeItems.size
@@ -5946,7 +6014,14 @@ class VideoEditingActivity : AppCompatActivity() {
                 val videoEnd = sequenceItems.sumOf { it.trimmedDurationMs }
                 val afterVideo = totalDuration > videoEnd && currentGlobalPos >= videoEnd
                 val isImage = activeItem.isImage || isImageUri(activeItem.uri)
-                previewFrame(if (afterVideo) null else activeAdjust?.framing, isImage)
+                val sourceMs = activeItem.frameTime(relTimeMs)
+                val framing = activeAdjust?.framing
+                if (!adjustingFrame) previewFrame(if (afterVideo) null else framing?.at(sourceMs), isImage)
+                frameDiamond?.let { button ->
+                    val here = framing?.points.orEmpty().any { kotlin.math.abs(it.ms-sourceMs) <= activeItem.frameTolerance() }
+                    val label = if (here) "◆−" else "◇+"
+                    if (button.text.toString() != label) button.text = label
+                }
                 val visualKey = if (afterVideo) "black" else if (isImage) "image:${activeItem.uri}" else "video"
                 if (previewVisualKey != visualKey) {
                     previewVisualKey = visualKey
@@ -6112,7 +6187,7 @@ class VideoEditingActivity : AppCompatActivity() {
         } catch (_: Exception) { false }
     }
 
-    private suspend fun prepareGifForTimeline(uri: Uri): Pair<Uri, Long> {
+    private suspend fun prepareGifForTimeline(uri: Uri, offset: Int, total: Int): Pair<Uri, Long> {
         val duration = try {
             contentResolver.openInputStream(uri)?.use { input ->
                 android.graphics.Movie.decodeStream(input)?.duration()?.toLong()
@@ -6122,7 +6197,11 @@ class VideoEditingActivity : AppCompatActivity() {
         // Keep the proxy in app files, so saved projects can reopen it after cache cleanup.
         val mediaDir = File(filesDir, "nglv_media").apply { mkdirs() }
         val output = File(mediaDir, "gif_${java.util.UUID.randomUUID()}.mp4")
-        return when (val result = ffmpegEngine.generateVideoFromGif(uri, durationMs, output.absolutePath)) {
+        return when (val result = ffmpegEngine.generateVideoFromGif(uri, durationMs, output.absolutePath) { percent ->
+            runOnUiThread {
+                if (isImportLoading && !isFinishing) updateLoadingProgress((offset*100+percent)/total)
+            }
+        }) {
             is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success ->
                 Uri.fromFile(File(result.outputPath)) to durationMs
             is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Failure ->
@@ -6149,10 +6228,10 @@ class VideoEditingActivity : AppCompatActivity() {
             preparingBatch = rest.isNotEmpty()
             try {
                 val originalUri = videoUri ?: return@launch
-                if (preparingBatch) showLoading("Preparando archivo 1 de ${rest.size+1}…")
+                if (preparingBatch) showLoading("Preparando archivo 1 de ${rest.size+1}…", initialPercent = 0)
                 val targetUri = if (isAnimatedGifUri(originalUri)) {
                     if (!preparingBatch) showLoading("Preparando GIF animado…")
-                    withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri).first }
+                    withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri, 0, rest.size+1).first }
                 } else originalUri
                 val isImg = isImageUri(targetUri)
 
@@ -6460,7 +6539,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         timelineController.renderKeyframeTracks(project.operations, editingDuration)
 
-        if (!preparingBatch && activeExtractionCount == 0 && isImportLoading) {
+        if (!preparingBatch && isImportLoading) {
             isImportLoading = false
             loadingScreen.visibility = View.GONE
         }
@@ -6911,6 +6990,19 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
             }
 
+            project.operations.filterIsInstance<EditOperation.Adjust>().find { it.index == index }
+                ?.framing?.points.orEmpty().filter { it.ms in item.trimStartMs..item.trimEndMs }.forEach { point ->
+                    val size = (20*resources.displayMetrics.density).toInt()
+                    val marker = TextView(this).apply {
+                        text = "◆"
+                        gravity = Gravity.CENTER
+                        setTextColor(android.graphics.Color.WHITE)
+                        setShadowLayer(5f,0f,1f,android.graphics.Color.BLACK)
+                    }
+                    segmentView.addView(marker, FrameLayout.LayoutParams(size,size,Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                        leftMargin = (((point.ms-item.trimStartMs)/item.speed)*pixelsPerMs).toInt()-size/2
+                    })
+                }
             sequenceTrackContainer.addView(segmentView)
             accumulatedStartMs += item.trimmedDurationMs
         }
@@ -7355,83 +7447,59 @@ class VideoEditingActivity : AppCompatActivity() {
             return null
         }
 
-        if (activeExtractionUris.contains(uri)) {
-            return lifecycleScope.launch {
-                while (activeExtractionUris.contains(uri) && frameCache.get(uri) == null) {
-                    kotlinx.coroutines.delay(100)
-                }
-                frameCache.get(uri)?.let { adapter.updateFrames(it) }
-            }
-        }
-
-        activeExtractionUris.add(uri)
-        activeExtractionCount++
-        if (isImportLoading && !preparingBatch) {
-            showLoading(getString(R.string.loading), getString(R.string.loading_tag))
-        }
-
         return lifecycleScope.launch(Dispatchers.IO) {
-            frameExtractionSemaphore.acquire()
-            val retriever = MediaMetadataRetriever()
-            val tempFrames = mutableListOf<Bitmap>()
+            val lock = thumbnailLocks[uri.hashCode() and 15]
+            lock.lock()
             try {
-                val path = getFilePathFromUri(uri)
-                if (path != null) {
-                    retriever.setDataSource(path)
-                } else {
-                    retriever.setDataSource(this@VideoEditingActivity, uri)
+                frameCache.get(uri)?.let { frames ->
+                    withContext(Dispatchers.Main) { adapter.updateFrames(frames) }
+                    return@launch
                 }
+                frameExtractionSemaphore.acquire()
+                try {
+                    val retriever = MediaMetadataRetriever()
+                    val tempFrames = mutableListOf<Bitmap>()
+                    try {
+                        val path = getFilePathFromUri(uri)
+                        if (path != null) {
+                            retriever.setDataSource(path)
+                        } else {
+                            retriever.setDataSource(this@VideoEditingActivity, uri)
+                        }
 
-                val frameCount = 15
-                val intervalUs = (durationMs * 1000) / frameCount
+                        val frameCount = 15
+                        val intervalUs = (durationMs * 1000) / frameCount
 
-                for (i in 0 until frameCount) {
-                    if (!coroutineContext.isActive) break
-                    val timeUs = i * intervalUs
-                    val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 200, 150)
-                    } else {
-                        retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }
+                        for (i in 0 until frameCount) {
+                            if (!coroutineContext.isActive) break
+                            val timeUs = i * intervalUs
+                            val bitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 200, 150)
+                            } else {
+                                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            }
 
-                    bitmap?.let {
-                        val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) it else processBitmap(it)
-                        tempFrames.add(finalBitmap)
-                        val progressPercent = ((i + 1) * 100) / frameCount
-                        withContext(Dispatchers.Main) {
-                            adapter.addFrame(finalBitmap)
-                            if (isImportLoading && !preparingBatch) {
-                                updateLoadingProgress(progressPercent)
+                            bitmap?.let {
+                                val finalBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) it else processBitmap(it)
+                                tempFrames.add(finalBitmap)
+                                withContext(Dispatchers.Main) { adapter.addFrame(finalBitmap) }
                             }
                         }
-                    }
-                }
 
-                withContext(Dispatchers.Main) {
-                    if (tempFrames.isNotEmpty()) {
-                        frameCache.put(uri, tempFrames)
-                    }
+                        withContext(Dispatchers.Main) {
+                            if (tempFrames.isNotEmpty()) {
+                                frameCache.put(uri, tempFrames)
+                            }
+                        }
+                    } finally { retriever.release() }
+                } finally {
+                    frameExtractionSemaphore.release()
                 }
             } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException) {
-                    Log.e(TAG, "Extraction error for segment: ${e.message}")
-                }
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Log.e(TAG, "Miniaturas", e)
             } finally {
-                retriever.release()
-                frameExtractionSemaphore.release()
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    withContext(Dispatchers.Main) {
-                        activeExtractionUris.remove(uri)
-                        activeExtractionCount--
-                        if (activeExtractionCount <= 0) {
-                            activeExtractionCount = 0
-                            if (isImportLoading && !preparingBatch) {
-                                isImportLoading = false
-                                loadingScreen.visibility = View.GONE
-                            }
-                        }
-                    }
-                }
+                lock.unlock()
             }
         }
     }
