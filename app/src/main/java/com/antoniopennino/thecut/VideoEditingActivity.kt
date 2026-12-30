@@ -1123,7 +1123,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         timelineHorizontalScroll.setOnScrollChangeListener { _, scrollX, _, _, _ ->
-            if (!isProgrammaticScroll && (!::player.isInitialized || !player.isPlaying || isUserScrollingTimeline)) {
+            if (!isTrackDragging && !isProgrammaticScroll && (!::player.isInitialized || !player.isPlaying || isUserScrollingTimeline)) {
                 if (::player.isInitialized && player.playWhenReady) player.pause()
                 var targetMs = (scrollX / pixelsPerMs).toLong()
 
@@ -5876,6 +5876,10 @@ class VideoEditingActivity : AppCompatActivity() {
                     // have different aspect ratios, but we want our overlays to stick to the primary video's canvas.
                 }
 
+                override fun onRenderedFirstFrame() {
+                    revealDecodedCut()
+                }
+
                 override fun onPositionDiscontinuity(reason: Int) {
                     // Update UI immediately on manual seek
                     if (isVideoLoaded) {
@@ -6287,6 +6291,76 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
+    // A seek changes the player window before the decoder replaces the old texture.
+    // Keep the outgoing picture at its original screen bounds during that interval.
+    private var cutCover: ImageView? = null
+    private var cutGeneration = 0
+    private var cutWindow = -1
+    private val releaseCut = Runnable { clearCutCover() }
+
+    private fun clearCutCover() {
+        val cover = cutCover ?: return
+        cover.removeCallbacks(releaseCut)
+        (cover.parent as? ViewGroup)?.removeView(cover)
+        cover.setImageDrawable(null)
+        cutCover = null
+        cutWindow = -1
+        cutGeneration++
+    }
+
+    private fun holdCutFrame(nextIndex: Int) {
+        val container = mainVideoMaskContainer ?: return
+        val next = getSequenceItems().getOrNull(nextIndex)
+        if (next == null || next.isImage || isImageUri(next.uri)) {
+            clearCutCover()
+            return
+        }
+        if (playerView.visibility != View.VISIBLE || container.width <= 0) return
+        val texture = findTextureView(playerView) ?: return
+        if (!texture.isAvailable || texture.width <= 0 || texture.height <= 0) return
+        val cover = cutCover ?: run {
+            val factor = minOf(1f, 960f / maxOf(texture.width,texture.height))
+            val still = runCatching {
+                texture.getBitmap((texture.width*factor).toInt().coerceAtLeast(1),
+                    (texture.height*factor).toInt().coerceAtLeast(1))
+            }.getOrNull() ?: return
+            val bounds = android.graphics.RectF(0f,0f,texture.width.toFloat(),texture.height.toFloat())
+            var child: View = texture
+            while (child !== container) {
+                val host = child.parent as? View ?: return
+                child.matrix.mapRect(bounds)
+                bounds.offset((child.left - host.scrollX).toFloat(), (child.top - host.scrollY).toFloat())
+                child = host
+            }
+            ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_XY
+                setImageBitmap(still)
+                scaleX = if (texture.scaleX < 0f) -1f else 1f
+                container.addView(this,container.indexOfChild(playerView)+1,
+                    FrameLayout.LayoutParams(bounds.width().toInt(),bounds.height().toInt()).apply {
+                        leftMargin = bounds.left.toInt()
+                        topMargin = bounds.top.toInt()
+                    })
+                cutCover = this
+            }
+        }
+        cutWindow = nextIndex
+        cutGeneration++
+        cover.removeCallbacks(releaseCut)
+        cover.postDelayed(releaseCut, 1200L)
+    }
+
+    private fun revealDecodedCut() {
+        val cover = cutCover ?: return
+        val generation = cutGeneration
+        cover.postOnAnimation {
+            if (generation == cutGeneration && !isDestroyed && player.currentMediaItemIndex == cutWindow) {
+                syncUiWithPlayer()
+                cover.postOnAnimation { if (generation == cutGeneration) clearCutCover() }
+            }
+        }
+    }
+
     private var lastSoughtGlobalPos = -1L
     private var lastSeekCallTimeMs = 0L
     private var pendingSeekRunnable: Runnable? = null
@@ -6319,6 +6393,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         if (index < chunkDurationsMs.size) {
             if (player.currentMediaItemIndex != index || kotlin.math.abs(player.currentPosition - remainingPos) > 25L) {
+                if (index != player.currentMediaItemIndex || cutCover != null) holdCutFrame(index)
                 explicitAudioSeek = true
                 player.seekTo(index, remainingPos)
                 if (!player.playWhenReady) syncTimelineAudio()
@@ -6408,14 +6483,20 @@ class VideoEditingActivity : AppCompatActivity() {
                 val targetUri = if (isAnimatedGifUri(originalUri)) {
                     if (!preparingBatch) showLoading("Preparando GIF animado…")
                     withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri, 0, rest.size+1).first }
+                } else if (originalUri.scheme == "content" && !isImageUri(originalUri)) {
+                    withContext(Dispatchers.IO) {
+                        copyContentUriToTempFile(originalUri,"main_video",".mp4")?.let { Uri.fromFile(it) }
+                    } ?: originalUri
                 } else originalUri
-                if (targetUri != originalUri) viewModel.usePreparedGif(originalUri,targetUri)
+                if (targetUri != originalUri) viewModel.usePreparedMedia(originalUri,targetUri)
                 val isImg = isImageUri(targetUri)
 
                 if (isImg) {
                     val ext = if (targetUri.path?.endsWith(".png", true) == true) ".png" else ".jpg"
-                    val cachedImageFile = copyContentUriToTempFile(targetUri, "main_image", ext)
-                        ?: File(cacheDir, "main_image_${System.currentTimeMillis()}$ext")
+                    val cachedImageFile = if (targetUri.scheme == "file") File(requireNotNull(targetUri.path))
+                        else withContext(Dispatchers.IO) { copyContentUriToTempFile(targetUri,"main_image",ext) }
+                            ?: error("No se pudo conservar la imagen")
+                    viewModel.usePreparedMedia(originalUri,Uri.fromFile(cachedImageFile))
                     tempInputFile = cachedImageFile
                     videoFileName = cachedImageFile.name
                     originalMainVideoDurationMs = 5000L
@@ -7003,6 +7084,27 @@ class VideoEditingActivity : AppCompatActivity() {
         if (wasPlaying) player.play()
     }
 
+    private fun enableEdgeScroll(track: com.antoniopennino.thecut.customviews.TrackTrimView) {
+        track.edgeViewport = timelineHorizontalScroll
+        track.followEdge = { delta ->
+            isProgrammaticScroll = true
+            timelineHorizontalScroll.scrollBy(delta,0)
+            isProgrammaticScroll = false
+        }
+        track.onDragStateChanged = { active ->
+            isTrackDragging = active
+            if (active && ::player.isInitialized) player.pause()
+        }
+        track.onTrimCancelled = { viewModel.project.value?.let { renderTracks(it) } }
+    }
+
+    private fun ensureTrimRoom(edgeMs: Long) {
+        if (edgeMs*pixelsPerMs >= sequenceTrackContainer.width - 1) {
+            val extra = (timelineHorizontalScroll.width / pixelsPerMs).toLong().coerceAtLeast(1000L)
+            timelineController.applyTimelineWidths(edgeMs+extra)
+        }
+    }
+
     private fun renderSequenceTrack(project: VideoProject, sequenceItems: List<com.antoniopennino.thecut.models.EditOperation.MergeItem>) {
         // Render Sequence Track
         sequenceTrackContainer.clipChildren = false
@@ -7077,7 +7179,7 @@ class VideoEditingActivity : AppCompatActivity() {
             trackTrimView.customMsPerPixel = 1.0f / pixelsPerMs
             trackTrimView.isSelectedTrack = (selectedVideoIndex == index)
             trackTrimView.isTrimEnabled = true
-            trackTrimView.onTrimCancelled = { viewModel.project.value?.let { renderTracks(it) } }
+            enableEdgeScroll(trackTrimView)
             
             // Set the full untrimmed width on TrackTrimView and offset it
             val trackWidth = (stretchedMaxDurationMs * pixelsPerMs).toInt()
@@ -7137,6 +7239,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                     nextLeft += next.layoutParams.width
                 }
+                ensureTrimRoom((nextLeft/pixelsPerMs).toLong())
             }
 
             trackTrimView.onTrimChanged = { startMs, endMs, _ ->
@@ -7355,6 +7458,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                     trackColor = android.graphics.Color.parseColor("#4CAF50") // Green for audio
                     trackLabel = op.audioUri.lastPathSegment ?: "Audio Track"
+                    enableEdgeScroll(this)
                     isAudioTrack = true
                     isSelectedTrack = (op.id == viewModel.selectedOperationId.value)
                     trackIcon = androidx.core.content.ContextCompat.getDrawable(this@VideoEditingActivity, R.drawable.ic_audio_24)
@@ -7371,6 +7475,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     minTrimStartMs = ((op.startTimeMs ?: 0L) - op.internalStartMs).coerceAtLeast(0L)
                     if (sourceLength > op.internalStartMs) {
                         maxTrimEndMs = (op.startTimeMs ?: 0L) + sourceLength - op.internalStartMs
+                        maxDurationMs = maxOf(totalSequenceDuration,maxTrimEndMs ?: 0L)
                     }
                     activeStartMs = op.startTimeMs ?: 0L
                     activeEndMs = op.endTimeMs ?: totalSequenceDuration
@@ -7400,6 +7505,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (deltaStart != 0L) {
                             seekToGlobalPosition(start)
                         } else if (deltaEnd != 0L) {
+                            ensureTrimRoom(end)
                             seekToGlobalPosition(end)
                         }
                     }
@@ -8243,6 +8349,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearCutCover()
         if (::sequenceTrackContainer.isInitialized) {
             pendingRenderRunnable?.let { sequenceTrackContainer.removeCallbacks(it) }
         }

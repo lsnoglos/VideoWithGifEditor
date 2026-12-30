@@ -374,6 +374,79 @@ class TrackTrimView @JvmOverloads constructor(
     private var oldLeft = 0L
     private var oldRight = 0L
     private val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+    var edgeViewport: View? = null
+    var followEdge: ((Int) -> Unit)? = null
+    private val viewportXY = IntArray(2)
+    private val edgeTick = object : Runnable {
+        override fun run() {
+            val viewport = edgeViewport ?: return
+            val msPerPixel = customMsPerPixel ?: return
+            if (!held || !moved || !isAttachedToWindow || msPerPixel <= 0f) return
+            viewport.getLocationOnScreen(viewportXY)
+            val x = lastTouchX - viewportXY[0]
+            val density = resources.displayMetrics.density
+            val band = 48f*density
+            val direction = when (dragTarget) {
+                DragTarget.LEFT -> -1
+                DragTarget.RIGHT -> 1
+                else -> return
+            }
+            val distance = if (direction < 0) x else viewport.width-x
+            if (distance >= band) return
+            val dx = direction * density * (1f + 8f*(1f-distance/band).coerceIn(0f,1f))
+            val applied = applyDrag(dx,msPerPixel)
+            if (applied == 0L) return
+            followEdge?.invoke(Math.round(applied/msPerPixel))
+            postDelayed(this, 20L)
+        }
+    }
+
+    private fun applyDrag(dx: Float, msPerPixel: Float): Long {
+        val dtMs = (dx * msPerPixel).toLong()
+        if (dtMs == 0L) return 0L
+        val beforeStart = startTimeMs
+        val beforeEnd = endTimeMs
+
+        when (dragTarget) {
+            DragTarget.LEFT -> {
+                val minStart = minTrimStartMs.coerceAtLeast(0L)
+                var maxStart = endTimeMs - 100L
+                if (maxSelectionDurationMs != null && endTimeMs - (startTimeMs + dtMs) > maxSelectionDurationMs!!) {
+                    // If user drags left making the window larger than max, limit it
+                    startTimeMs = endTimeMs - maxSelectionDurationMs!!
+                } else {
+                    startTimeMs = (startTimeMs + dtMs).coerceIn(minStart, maxStart.coerceAtLeast(minStart))
+                }
+            }
+            DragTarget.RIGHT -> {
+                val minEnd = startTimeMs + 100L
+                val workspaceLimit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
+                val limit = minOf(workspaceLimit, maxTrimEndMs ?: workspaceLimit)
+                if (maxSelectionDurationMs != null && (endTimeMs + dtMs) - startTimeMs > maxSelectionDurationMs!!) {
+                    // If user drags right making the window larger than max, limit it
+                    endTimeMs = startTimeMs + maxSelectionDurationMs!!
+                } else {
+                    endTimeMs = (endTimeMs + dtMs).coerceIn(minEnd, limit.coerceAtLeast(minEnd))
+                }
+            }
+            DragTarget.CENTER -> {
+                val duration = endTimeMs - startTimeMs
+                val minCenterStart = 0L
+                val limit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
+                val maxCenterStart = limit - duration
+                startTimeMs = (startTimeMs + dtMs).coerceIn(minCenterStart, maxCenterStart.coerceAtLeast(minCenterStart))
+                endTimeMs = startTimeMs + duration
+            }
+            DragTarget.NONE -> {}
+        }
+
+        if (beforeStart == startTimeMs && beforeEnd == endTimeMs) return 0L
+        invalidate()
+        onTrimAdjusting?.invoke(startTimeMs, endTimeMs)
+        onTrimAdjustingWithDelta?.invoke(startTimeMs, endTimeMs, if (dragTarget == DragTarget.LEFT) dtMs else 0L, if (dragTarget == DragTarget.RIGHT) dtMs else 0L)
+        return if (dragTarget == DragTarget.LEFT) startTimeMs-beforeStart else endTimeMs-beforeEnd
+    }
+
     private val hold = Runnable {
         if (!isAttachedToWindow || moved || dragTarget == DragTarget.NONE) return@Runnable
         if (!isTrimEnabled && !isMainVideoTrack) return@Runnable
@@ -394,6 +467,7 @@ class TrackTrimView @JvmOverloads constructor(
 
     override fun onDetachedFromWindow() {
         removeCallbacks(hold)
+        removeCallbacks(edgeTick)
         releaseFeedback()
         if (held) onDragStateChanged?.invoke(false)
         held = false
@@ -452,53 +526,15 @@ class TrackTrimView @JvmOverloads constructor(
                 }
                 if (!isTrimEnabled) return true
                 val dx = event.rawX - lastTouchX
-                val dtMs = (dx * msPerPixel).toLong()
-                if (dtMs == 0L) return true
-                val beforeStart = startTimeMs
-                val beforeEnd = endTimeMs
-
-                when (dragTarget) {
-                    DragTarget.LEFT -> {
-                        val minStart = minTrimStartMs.coerceAtLeast(0L)
-                        var maxStart = endTimeMs - 100L
-                        if (maxSelectionDurationMs != null && endTimeMs - (startTimeMs + dtMs) > maxSelectionDurationMs!!) {
-                            // If user drags left making the window larger than max, limit it
-                            startTimeMs = endTimeMs - maxSelectionDurationMs!!
-                        } else {
-                            startTimeMs = (startTimeMs + dtMs).coerceIn(minStart, maxStart.coerceAtLeast(minStart))
-                        }
-                    }
-                    DragTarget.RIGHT -> {
-                        val minEnd = startTimeMs + 100L
-                        val workspaceLimit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
-                        val limit = minOf(workspaceLimit, maxTrimEndMs ?: workspaceLimit)
-                        if (maxSelectionDurationMs != null && (endTimeMs + dtMs) - startTimeMs > maxSelectionDurationMs!!) {
-                            // If user drags right making the window larger than max, limit it
-                            endTimeMs = startTimeMs + maxSelectionDurationMs!!
-                        } else {
-                            endTimeMs = (endTimeMs + dtMs).coerceIn(minEnd, limit.coerceAtLeast(minEnd))
-                        }
-                    }
-                    DragTarget.CENTER -> {
-                        val duration = endTimeMs - startTimeMs
-                        val minCenterStart = 0L
-                        val limit = if (maxDurationMs > 0L) maxDurationMs else videoDurationMs
-                        val maxCenterStart = limit - duration
-                        startTimeMs = (startTimeMs + dtMs).coerceIn(minCenterStart, maxCenterStart.coerceAtLeast(minCenterStart))
-                        endTimeMs = startTimeMs + duration
-                    }
-                    DragTarget.NONE -> {}
-                }
-                
                 lastTouchX = event.rawX
-                if (beforeStart == startTimeMs && beforeEnd == endTimeMs) return true
-                invalidate()
-                onTrimAdjusting?.invoke(startTimeMs, endTimeMs)
-                onTrimAdjustingWithDelta?.invoke(startTimeMs, endTimeMs, if (dragTarget == DragTarget.LEFT) dtMs else 0L, if (dragTarget == DragTarget.RIGHT) dtMs else 0L)
+                applyDrag(dx,msPerPixel)
+                removeCallbacks(edgeTick)
+                if (edgeViewport != null && dragTarget != DragTarget.CENTER) postOnAnimation(edgeTick)
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(hold)
+                removeCallbacks(edgeTick)
                 val cancel = event.actionMasked == MotionEvent.ACTION_CANCEL
                 val target = dragTarget
                 val editing = held

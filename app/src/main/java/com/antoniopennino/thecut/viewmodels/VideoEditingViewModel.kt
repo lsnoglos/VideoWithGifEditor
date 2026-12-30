@@ -81,7 +81,7 @@ class VideoEditingViewModel : ViewModel() {
             initialValue = emptyList()
         )
 
-    fun usePreparedGif(original: Uri, prepared: Uri) {
+    fun usePreparedMedia(original: Uri, prepared: Uri) {
         val current = _project.value ?: return
         if (current.sourceUri == original) _project.value = current.copy(sourceUri = prepared)
     }

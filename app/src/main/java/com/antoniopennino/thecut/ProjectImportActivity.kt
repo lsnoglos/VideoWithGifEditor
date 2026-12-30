@@ -108,16 +108,12 @@ class ProjectImportActivity : AppCompatActivity() {
                         .setTitle("Clip Duration Warning")
                         .setMessage("Selected clip ($upStr) is shorter than required ($reqStr). Do you want to use it anyway?")
                         .setPositiveButton("Use Anyway") { _, _ ->
-                            dep.currentUri = uri
-                            dep.isFound = true
-                            updateUi()
+                            resolveMissing(dep,uri)
                         }
                         .setNegativeButton("Cancel", null)
                         .show()
                 } else {
-                    dep.currentUri = uri
-                    dep.isFound = true
-                    updateUi()
+                    resolveMissing(dep,uri)
                 }
             }
         }
@@ -228,9 +224,12 @@ class ProjectImportActivity : AppCompatActivity() {
                     extractDependencies()
                     checkDependenciesExistence()
                     withContext(Dispatchers.Main) {
-                        updateHeroMetadata()
-                        setupRecyclerViews()
-                        updateUi()
+                        if (dependencies.all { it.isFound }) {
+                            loadProject()
+                        } else {
+                            updateHeroMetadata()
+                            updateUi()
+                        }
                     }
                 } else {
                     withContext(Dispatchers.Main) {
@@ -378,6 +377,15 @@ class ProjectImportActivity : AppCompatActivity() {
 
     private fun checkDependenciesExistence() {
         dependencies.forEach { dep ->
+            if (!checkUriExists(dep.currentUri)) {
+                // Android can change the base path of app files after a restore.
+                val name = dep.originalUri.lastPathSegment.orEmpty()
+                if (name.isNotBlank() && '/' !in name && name != "." && name != "..") {
+                    val matches = listOf(File(filesDir,"nglv_media"),filesDir,cacheDir)
+                        .map { File(it,name) }.filter { it.isFile && it.canRead() && it.length() > 0 }
+                    matches.singleOrNull()?.let { dep.currentUri = Uri.fromFile(it) }
+                }
+            }
             dep.isFound = checkUriExists(dep.currentUri)
         }
     }
@@ -386,35 +394,43 @@ class ProjectImportActivity : AppCompatActivity() {
         if (uri == null) return false
         return try {
             if (uri.scheme == "file") {
-                File(uri.path ?: "").exists()
+                File(uri.path ?: "").let { it.isFile && it.canRead() && it.length() > 0 }
             } else {
-                contentResolver.openInputStream(uri)?.use { true } ?: false
+                contentResolver.openInputStream(uri)?.use { it.read() != -1 } ?: false
             }
         } catch (e: Exception) {
             false
         }
     }
 
-    private fun setupRecyclerViews() {
-        rvPrimaryVideo.adapter = DependencyAdapter(dependencies.filter { it.type == DependencyType.PRIMARY }) { dep ->
+    private fun resolveMissing(dep: MediaDependency, uri: Uri) {
+        dependencies.filter { it.originalUri == dep.originalUri }.forEach {
+            it.currentUri = uri
+            it.isFound = true
+        }
+        updateUi()
+    }
+
+    private fun setupRecyclerViews(missing: List<MediaDependency>) {
+        rvPrimaryVideo.adapter = DependencyAdapter(missing.filter { it.type == DependencyType.PRIMARY }) { dep ->
             replaceMedia(dep, "video/*", "image/*")
         }
         
-        val mergeDeps = dependencies.filter { it.type == DependencyType.MERGE }
+        val mergeDeps = missing.filter { it.type == DependencyType.MERGE }
         if (mergeDeps.isNotEmpty()) {
             layoutMergedHeader.visibility = View.VISIBLE
             rvMergedVideos.visibility = View.VISIBLE
             rvMergedVideos.adapter = DependencyAdapter(mergeDeps) { dep -> replaceMedia(dep, "video/*", "image/*") }
         }
 
-        val audioDeps = dependencies.filter { it.type == DependencyType.AUDIO }
+        val audioDeps = missing.filter { it.type == DependencyType.AUDIO }
         if (audioDeps.isNotEmpty()) {
             layoutAudioHeader.visibility = View.VISIBLE
             rvAudioTracks.visibility = View.VISIBLE
             rvAudioTracks.adapter = DependencyAdapter(audioDeps) { dep -> replaceMedia(dep, "audio/*") }
         }
 
-        val overlayDeps = dependencies.filter { it.type == DependencyType.OVERLAY }
+        val overlayDeps = missing.filter { it.type == DependencyType.OVERLAY }
         if (overlayDeps.isNotEmpty()) {
             layoutOverlaysHeader.visibility = View.VISIBLE
             rvOverlays.visibility = View.VISIBLE
@@ -423,11 +439,13 @@ class ProjectImportActivity : AppCompatActivity() {
     }
 
     private fun updateUi() {
-        val totalCount = dependencies.size
-        val foundTotal = dependencies.count { it.isFound }
+        val missing = dependencies.filterNot { it.isFound }.distinctBy { it.originalUri }
+        setupRecyclerViews(missing)
+        val totalCount = dependencies.distinctBy { it.originalUri }.size
+        val foundTotal = totalCount - missing.size
         val missingCount = totalCount - foundTotal
 
-        tvOverallProgress.text = if (missingCount == 0) "All $totalCount Ready" else "$foundTotal/$totalCount Selected"
+        tvOverallProgress.text = if (missingCount == 0) "Todo listo" else "Faltan $missingCount de $totalCount"
 
         if (missingCount == 0) {
             tvOverallProgress.setTextColor(ContextCompat.getColor(this, R.color.colorSecondary))
@@ -447,20 +465,20 @@ class ProjectImportActivity : AppCompatActivity() {
             btnNext.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.surfaceContainerHigh))
         }
 
-        val primaryDeps = dependencies.filter { it.type == DependencyType.PRIMARY }
-        tvPrimaryCount.text = "${primaryDeps.count { it.isFound }}/${primaryDeps.size}"
+        val primaryDeps = missing.filter { it.type == DependencyType.PRIMARY }
+        tvPrimaryCount.text = primaryDeps.size.toString()
         cardPrimaryVideo.visibility = if (primaryDeps.isNotEmpty()) View.VISIBLE else View.GONE
 
-        val mergedDeps = dependencies.filter { it.type == DependencyType.MERGE }
-        tvMergedCount.text = "${mergedDeps.count { it.isFound }}/${mergedDeps.size}"
+        val mergedDeps = missing.filter { it.type == DependencyType.MERGE }
+        tvMergedCount.text = mergedDeps.size.toString()
         cardMergedVideos.visibility = if (mergedDeps.isNotEmpty()) View.VISIBLE else View.GONE
 
-        val audioDeps = dependencies.filter { it.type == DependencyType.AUDIO }
-        tvAudioCount.text = "${audioDeps.count { it.isFound }}/${audioDeps.size}"
+        val audioDeps = missing.filter { it.type == DependencyType.AUDIO }
+        tvAudioCount.text = audioDeps.size.toString()
         cardAudioTracks.visibility = if (audioDeps.isNotEmpty()) View.VISIBLE else View.GONE
 
-        val overlayDeps = dependencies.filter { it.type == DependencyType.OVERLAY }
-        tvOverlaysCount.text = "${overlayDeps.count { it.isFound }}/${overlayDeps.size}"
+        val overlayDeps = missing.filter { it.type == DependencyType.OVERLAY }
+        tvOverlaysCount.text = overlayDeps.size.toString()
         cardOverlays.visibility = if (overlayDeps.isNotEmpty()) View.VISIBLE else View.GONE
 
         rvPrimaryVideo.adapter?.notifyDataSetChanged()
@@ -475,7 +493,8 @@ class ProjectImportActivity : AppCompatActivity() {
             
             val primaryDep = dependencies.find { it.type == DependencyType.PRIMARY }
             val newSourceUri = primaryDep?.currentUri ?: recipe.sourceUri
-            val newSourceName = primaryDep?.currentUri?.lastPathSegment ?: recipe.sourceName
+            val newSourceName = if (newSourceUri == recipe.sourceUri) recipe.sourceName
+                else newSourceUri.lastPathSegment ?: recipe.sourceName
 
             val newOps = recipe.operations.map { op ->
                 when (op) {
@@ -513,7 +532,7 @@ class ProjectImportActivity : AppCompatActivity() {
                 lastModifiedAt = System.currentTimeMillis()
             )
 
-            try {
+            if (newSourceUri != recipe.sourceUri || newOps != recipe.operations) try {
                 val json = ProjectSerializer.serialize(updatedRecipe)
                 if (json.isNotBlank() && json.startsWith("{")) {
                     val tempFile = File.createTempFile("project_save_", ".tmp", cacheDir)
