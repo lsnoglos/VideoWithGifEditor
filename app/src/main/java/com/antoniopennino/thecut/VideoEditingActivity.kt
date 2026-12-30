@@ -5894,8 +5894,10 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
 
                 override fun onPositionDiscontinuity(reason: Int) {
-                    // Update UI immediately on manual seek
                     if (isVideoLoaded) {
+                        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                            protectMirrorCut(player.currentMediaItemIndex)
+                        }
                         syncUiWithPlayer()
                     }
                 }
@@ -6239,18 +6241,16 @@ class VideoEditingActivity : AppCompatActivity() {
                 updateCanvasBackgroundPreview(activeClipIndex)
             }
 
-            val isMirrored = if (activeClipIndex == 0) {
-                viewModel.project.value?.operations?.any { it is com.antoniopennino.thecut.models.EditOperation.MirrorMain && it.isMirrored } == true
-            } else {
-                viewModel.project.value?.operations?.filterIsInstance<com.antoniopennino.thecut.models.EditOperation.Merge>()
-                    ?.firstOrNull()?.items?.getOrNull(activeClipIndex - 1)?.isMirrored == true
-            }
-            
-            val videoSurface = playerView.videoSurfaceView
-            if (videoSurface != null) {
-                videoSurface.scaleX = if (isMirrored) -1f else 1f
-            } else {
-                findTextureView(playerView)?.scaleX = if (isMirrored) -1f else 1f
+            // The timeline can reach the exact end while the old window is still visible.
+            val window = player.currentMediaItemIndex
+            val surface = playerView.videoSurfaceView ?: findTextureView(playerView)
+            if (surface != null && window in sequenceItems.indices) {
+                if (window != displayedWindow) protectMirrorCut(window)
+                surface.scaleX = if (mirrorForWindow(window)) -1f else 1f
+                displayedWindow = window
+                if (cutCover == null) {
+                    displayedTimestamp = (surface as? android.view.TextureView)?.surfaceTexture?.timestamp
+                }
             }
 
             // Real-time transition preview overlay update
@@ -6306,6 +6306,39 @@ class VideoEditingActivity : AppCompatActivity() {
 
     // A seek changes the player window before the decoder replaces the old texture.
     // Keep the outgoing picture at its original screen bounds during that interval.
+    private var displayedWindow = -1
+    private var displayedTimestamp: Long? = null
+
+    private fun mirrorForWindow(index: Int): Boolean {
+        val ops = viewModel.project.value?.operations ?: return false
+        return if (index == 0) ops.any { it is EditOperation.MirrorMain && it.isMirrored }
+        else ops.filterIsInstance<EditOperation.Merge>().firstOrNull()
+            ?.items?.getOrNull(index - 1)?.isMirrored == true
+    }
+
+    private fun protectMirrorCut(index: Int) {
+        if (displayedWindow < 0 || displayedWindow == index || cutCover != null) return
+        val texture = findTextureView(playerView) ?: return
+        if ((texture.scaleX < 0f) == mirrorForWindow(index)) return
+        val oldStamp = displayedTimestamp ?: return
+        // A new frame may already be visible when the player reports a window change.
+        if (texture.surfaceTexture?.timestamp != oldStamp) return
+        holdCutFrame(index)
+        val cover = cutCover ?: return
+        val generation = cutGeneration
+        // Seamless decoder reuse may skip onRenderedFirstFrame. Watch the actual buffer.
+        cover.postOnAnimation(object : Runnable {
+            override fun run() {
+                if (generation != cutGeneration || isDestroyed || cutCover !== cover) return
+                if (texture.surfaceTexture?.timestamp != oldStamp) {
+                    clearCutCover()
+                } else {
+                    cover.postOnAnimation(this)
+                }
+            }
+        })
+    }
+
     private var cutCover: ImageView? = null
     private var cutGeneration = 0
     private var cutWindow = -1
@@ -6317,6 +6350,7 @@ class VideoEditingActivity : AppCompatActivity() {
         (cover.parent as? ViewGroup)?.removeView(cover)
         cover.setImageDrawable(null)
         cutCover = null
+        displayedTimestamp = null
         cutWindow = -1
         cutGeneration++
     }
