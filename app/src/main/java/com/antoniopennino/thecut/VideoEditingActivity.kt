@@ -7461,14 +7461,18 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun renderAudioTracks(project: VideoProject, totalSequenceDuration: Long) {
         // Audio tracks
-        val previousRows = audioTrackContainer.childCount
+        audioClips.clear()
         audioTrackContainer.removeAllViews()
         val audioOps = project.operations.filterIsInstance<EditOperation.AddBackgroundAudio>()
         if (audioOps.isNotEmpty()) {
             audioTrackContainer.visibility = View.VISIBLE
+            // Keep each view attached while it changes lanes during a drag.
+            val surface = FrameLayout(this)
+            audioTrackContainer.addView(surface, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             for (op in audioOps) {
                 val trackView = com.antoniopennino.thecut.customviews.TrackTrimView(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 48.dpToPx()).apply {
+                    layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 48.dpToPx()).apply {
                         topMargin = 4.dpToPx()
                     }
                     trackColor = android.graphics.Color.parseColor("#4CAF50") // Green for audio
@@ -7516,7 +7520,9 @@ class VideoEditingActivity : AppCompatActivity() {
                             ))
                         }
                     }
+                    onTrimCancelled = { packAudioRows() }
                     onTrimAdjustingWithDelta = { start, end, deltaStart, deltaEnd ->
+                        packAudioRows()
                         if (deltaStart != 0L) {
                             seekToGlobalPosition(start)
                         } else if (deltaEnd != 0L) {
@@ -7545,13 +7551,36 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                     activeRenderJobs.add(waveJob)
                 }
-                audioTrackContainer.addView(trackView)
+                audioClips.add(trackView)
+                surface.addView(trackView)
             }
         } else {
             audioTrackContainer.visibility = View.GONE
         }
+        packAudioRows()
+    }
+
+    private val audioClips = mutableListOf<com.antoniopennino.thecut.customviews.TrackTrimView>()
+    private var audioRowCount = 0
+
+    private fun packAudioRows() {
+        val ends = mutableListOf<Long>()
+        // Half-open intervals: a clip starting at the prior end fits on that row.
+        for (clip in audioClips.sortedBy { it.startTimeMs }) {
+            val free = ends.indexOfFirst { it <= clip.startTimeMs }
+            val row = if (free < 0) ends.size else free
+            if (free < 0) ends.add(clip.endTimeMs) else ends[row] = clip.endTimeMs
+            val params = clip.layoutParams as FrameLayout.LayoutParams
+            val top = 4.dpToPx() + row * (48.dpToPx() + 4.dpToPx())
+            if (params.topMargin != top) {
+                params.topMargin = top
+                clip.layoutParams = params
+            }
+        }
+        val previousRows = audioRowCount
+        audioRowCount = ends.size
         sizeAudioTimeline()
-        if (audioOps.size > previousRows && audioOps.size > 1) {
+        if (audioRowCount > previousRows && audioRowCount > 1) {
             audioTrackContainer.doOnNextLayout { rows ->
                 val bottom = rows.bottom + 4.dpToPx()
                 val viewport = timelineVerticalScroll
@@ -7565,7 +7594,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun sizeAudioTimeline() {
         if (isLandscapeMode || isTimelineExpanded || !::audioTrackContainer.isInitialized) return
         // Two rulers, video, and 48dp per audio row plus its 4dp gap.
-        val extra = (audioTrackContainer.childCount - 1).coerceAtLeast(0)
+        val extra = (audioRowCount - 1).coerceAtLeast(0)
         val limit = (resources.configuration.screenHeightDp * 0.43f).toInt().coerceAtLeast(175)
         val target = (175 + 52 * extra).coerceAtMost(limit).dpToPx()
         val params = timelineContainer.layoutParams
@@ -8480,9 +8509,8 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         }
 
-        for (i in 0 until audioTrackContainer.childCount) {
-            val track = audioTrackContainer.getChildAt(i) as? com.antoniopennino.thecut.customviews.TrackTrimView
-            track?.let {
+        for (track in audioClips) {
+            track.let {
                 it.activeStartMs = activeStart
                 it.activeEndMs = activeEnd
                 it.invalidate()
