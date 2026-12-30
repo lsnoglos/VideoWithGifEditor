@@ -1,6 +1,7 @@
 package com.antoniopennino.thecut
 
 import android.content.res.Configuration
+import androidx.core.view.doOnNextLayout
 import android.widget.ImageView
 import kotlinx.coroutines.isActive
 import android.annotation.SuppressLint
@@ -693,13 +694,20 @@ class VideoEditingActivity : AppCompatActivity() {
                 override fun getGlobalPosition(): Long = this@VideoEditingActivity.getGlobalPosition()
                 override fun onRecordingStarted() {
                     if (::player.isInitialized) {
+                        volumeBeforeNarration = player.volume
+                        player.volume = 0f
+                        timelineAudioPlayers.values.forEach { it.second.pause() }
                         player.play()
                         btnPlayPause.setImageResource(R.drawable.ic_pause_24)
                     }
                 }
                 override fun onRecordingStopped() {
+                    val previous = volumeBeforeNarration
+                    volumeBeforeNarration = null
                     if (::player.isInitialized) {
                         player.pause()
+                        if (previous != null) player.volume = previous
+                        explicitAudioSeek = true
                         btnPlayPause.setImageResource(R.drawable.ic_play_24)
                     }
                 }
@@ -3360,7 +3368,12 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
+    private var volumeBeforeNarration: Float? = null
+
     private fun voiceOverAction() {
+        // Stop the speakers before the recorder opens the microphone.
+        if (::player.isInitialized) player.pause()
+        timelineAudioPlayers.values.forEach { it.second.pause() }
         if (androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
                 android.Manifest.permission.RECORD_AUDIO
@@ -6824,6 +6837,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun syncTimelineAudio() {
+        if (volumeBeforeNarration != null) return
         if (!::player.isInitialized || !::viewModel.isInitialized) return
         val ops = viewModel.project.value?.let { playbackTracks(it) }.orEmpty()
         val activeIds = ops.map { it.id }.toSet()
@@ -7447,6 +7461,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun renderAudioTracks(project: VideoProject, totalSequenceDuration: Long) {
         // Audio tracks
+        val previousRows = audioTrackContainer.childCount
         audioTrackContainer.removeAllViews()
         val audioOps = project.operations.filterIsInstance<EditOperation.AddBackgroundAudio>()
         if (audioOps.isNotEmpty()) {
@@ -7534,6 +7549,29 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         } else {
             audioTrackContainer.visibility = View.GONE
+        }
+        sizeAudioTimeline()
+        if (audioOps.size > previousRows && audioOps.size > 1) {
+            audioTrackContainer.doOnNextLayout { rows ->
+                val bottom = rows.bottom + 4.dpToPx()
+                val viewport = timelineVerticalScroll
+                if (bottom > viewport.scrollY + viewport.height) {
+                    viewport.scrollTo(0, bottom - viewport.height)
+                }
+            }
+        }
+    }
+
+    private fun sizeAudioTimeline() {
+        if (isLandscapeMode || isTimelineExpanded || !::audioTrackContainer.isInitialized) return
+        // Two rulers, video, and 48dp per audio row plus its 4dp gap.
+        val extra = (audioTrackContainer.childCount - 1).coerceAtLeast(0)
+        val limit = (resources.configuration.screenHeightDp * 0.43f).toInt().coerceAtLeast(175)
+        val target = (175 + 52 * extra).coerceAtMost(limit).dpToPx()
+        val params = timelineContainer.layoutParams
+        if (params.height != target) {
+            params.height = target
+            timelineContainer.layoutParams = params
         }
     }
 
@@ -8061,6 +8099,7 @@ class VideoEditingActivity : AppCompatActivity() {
             btnExpandTimeline.setImageResource(if (isTimelineExpanded) R.drawable.ic_collapse_24 else R.drawable.ic_expand_24)
         }
 
+        sizeAudioTimeline()
         playerContainer.post {
             triggerCanvasLayoutUpdate()
             customVideoSeeker.invalidate()
@@ -8088,6 +8127,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun toggleTimelineExpandedMode() {
         timelineController.toggleTimelineExpandedMode(isLandscapeMode)
+        sizeAudioTimeline()
     }
 
     private fun formatDuration(milliseconds: Int): String {
