@@ -81,6 +81,11 @@ class VideoEditingViewModel : ViewModel() {
             initialValue = emptyList()
         )
 
+    fun usePreparedGif(original: Uri, prepared: Uri) {
+        val current = _project.value ?: return
+        if (current.sourceUri == original) _project.value = current.copy(sourceUri = prepared)
+    }
+
     fun initializeProject(sourceUri: Uri, sourceName: String) {
         _project.value = VideoProject(sourceUri = sourceUri, sourceName = sourceName)
         _undoStack.value = emptyList()
@@ -1843,10 +1848,8 @@ class VideoEditingViewModel : ViewModel() {
     }
 
     private fun updateUiState(updater: (VideoEditingUiState) -> VideoEditingUiState) {
+        // Export progress is not a project edit. Commands, undo and redo mark edits.
         _uiState.update(updater)
-        if (_undoStack.value.isNotEmpty()) {
-            _hasUnsavedEdits.value = true
-        }
     }
 
     private fun getWrappedSubtitleLines(text: String, fontSize: Int = 22, density: Float = 2.75f): List<String> {

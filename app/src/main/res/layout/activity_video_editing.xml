@@ -68,7 +68,7 @@
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:padding="9dp"
                 android:scaleType="fitCenter"
-                android:contentDescription="Salva Progetto"
+                android:contentDescription="Guardar proyecto NGLV"
                 android:layout_marginEnd="10dp"
                 app:tint="@color/textColor" />
 
@@ -92,7 +92,7 @@
                     android:text="@string/export"
                     android:singleLine="true"
                     android:maxLines="1"
-                    android:textColor="@color/onPrimaryContainer"
+                    android:textColor="@android:color/white"
                     android:fontFamily="sans-serif-medium"
                     android:textSize="13sp"
                     android:paddingEnd="8dp"
@@ -107,12 +107,13 @@
 
                 <ImageView
                     android:id="@+id/btnSaveDropdown"
+                    android:contentDescription="Menú de proyecto"
                     android:layout_width="28dp"
                     android:layout_height="match_parent"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_arrow_drop_down_24"
                     android:padding="6dp"
-                    app:tint="@color/onPrimaryContainer"
+                    app:tint="@android:color/white"
                     android:clickable="true"
                     android:focusable="true"
                     android:background="?attr/selectableItemBackground" />
@@ -378,35 +379,47 @@
                     android:orientation="horizontal"
                     android:gravity="end|center_vertical">
 
+                    <TextView
+                        android:id="@+id/frameDiamondButton"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
+                        android:layout_height="40dp"
+                        android:gravity="center"
+                        android:textColor="@color/textColor"
+                        android:background="?attr/selectableItemBackgroundBorderless" />
+
                     <ImageButton
                         android:id="@+id/btnCaptureFrame"
-                        android:layout_width="38dp"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="38dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:src="@drawable/ic_camera_capture"
-                        android:padding="8dp"
+                        android:padding="6dp"
                         android:scaleType="fitCenter"
                         app:tint="@color/textColor" />
 
                     <ImageButton
                         android:id="@+id/btnMagnet"
-                        android:layout_width="38dp"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="38dp"
-                        android:layout_marginStart="4dp"
+                        android:layout_marginStart="0dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:src="@drawable/ic_magnet_24"
-                        android:padding="8dp"
+                        android:padding="6dp"
                         android:scaleType="fitCenter"
                         app:tint="@color/textColor" />
 
                     <ImageButton
                         android:id="@+id/btnMute"
-                        android:layout_width="38dp"
+                        android:layout_width="0dp"
+                        android:layout_weight="1"
                         android:layout_height="38dp"
-                        android:layout_marginStart="4dp"
+                        android:layout_marginStart="0dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:src="@drawable/ic_volume_up_24"
-                        android:padding="8dp"
+                        android:padding="6dp"
                         android:scaleType="fitCenter"
                         app:tint="@color/textColor" />
                 </LinearLayout>

@@ -32,7 +32,7 @@ class ExportDelegate(
         fun isShowingPreview(): Boolean
         fun onDismissPreview()
         fun onPickDirectoryRequested()
-        fun onSaveProjectRequested()
+        fun onExportRequested()
         fun onCancelExportJob()
     }
 
@@ -54,7 +54,7 @@ class ExportDelegate(
         exportScreen?.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
-    fun showQualitySettingsDialog() {
+    fun showQualitySettingsDialog(durationMs: Long) {
         callbacks.onCommitActiveEdits()
         if (callbacks.isShowingPreview()) {
             callbacks.onDismissPreview()
@@ -103,6 +103,19 @@ class ExportDelegate(
         activeDirectoryPathView = tvExportDirectoryPath
         updateExportDirectoryUi(tvExportDirectoryTitle, tvExportDirectoryPath)
 
+        fun estimate(res: Int) {
+            val mbps = if (switchAudioOnly.isChecked) 0.192 else when (res) {
+                2160 -> 30.0
+                1440 -> 16.0
+                1080 -> 8.0
+                720 -> 5.0
+                480 -> 2.0
+                else -> 1.0
+            } + 0.128
+            sheetView.findViewById<TextView>(R.id.estimatedOutput).text =
+                "Tamaño estimado · %.1f MB".format(durationMs * mbps / 8000.0)
+        }
+        estimate(currentRes)
         fun saveSettings() {
             val res = when (cgResolution.checkedChipId) {
                 R.id.chipRes360 -> 360
@@ -121,6 +134,7 @@ class ExportDelegate(
                 R.id.chipFps60 -> 60
                 else -> 30
             }
+            estimate(res)
             viewModel.setExportSettings(res, fps, switchAudioOnly.isChecked)
             updateExportDirectoryUi(tvExportDirectoryTitle, tvExportDirectoryPath)
         }
@@ -134,7 +148,14 @@ class ExportDelegate(
         }
 
         layoutExportDirectory.setOnClickListener {
-            callbacks.onPickDirectoryRequested()
+            android.app.AlertDialog.Builder(context).setTitle("Ubicación de exportación")
+                .setItems(arrayOf("Predeterminada","Elegir carpeta…")) { _, i ->
+                    if (i == 0) {
+                        val key = if (switchAudioOnly.isChecked) "export_audio_directory_uri" else "export_directory_uri"
+                        context.getSharedPreferences("thecut_prefs",Context.MODE_PRIVATE).edit().remove(key).apply()
+                        updateExportDirectoryUi(tvExportDirectoryTitle,tvExportDirectoryPath)
+                    } else callbacks.onPickDirectoryRequested()
+                }.show()
         }
 
         bottomSheetDialog.setOnDismissListener {
@@ -142,9 +163,10 @@ class ExportDelegate(
             activeDirectoryPathView = null
         }
 
-        sheetView.findViewById<View>(R.id.btnSaveProject)?.setOnClickListener {
+        sheetView.findViewById<View>(R.id.btnConfirmExport)?.setOnClickListener {
+            saveSettings()
             bottomSheetDialog.dismiss()
-            callbacks.onSaveProjectRequested()
+            callbacks.onExportRequested()
         }
 
         bottomSheetDialog.setContentView(sheetView)

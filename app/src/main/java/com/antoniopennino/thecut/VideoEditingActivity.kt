@@ -383,30 +383,157 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
-    private var shouldQuitAfterSave = false
+    private var savedTarget: Uri? = null
+    private var pendingSavedAction: (() -> Unit)? = null
+    private var writingProject = false
+    private val storage get() = com.antoniopennino.thecut.utils.ProjectStorageManager
 
     private val saveProjectLauncher = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
-    ) { uri: Uri? ->
-        if (uri != null) {
+    ) { uri ->
+        val action = pendingSavedAction
+        pendingSavedAction = null
+        if (uri != null) writeNamedProject(uri,action)
+    }
+
+    private fun writeNamedProject(uri: Uri, after: (() -> Unit)?) {
+        val project = viewModel.project.value ?: return
+        if (writingProject) return
+        writingProject = true
+        lifecycleScope.launch {
             try {
-                val project = viewModel.project.value
-                if (project != null) {
-                    val recipe = com.antoniopennino.thecut.models.EditRecipe.fromVideoProject(project.sourceName, project)
+                val location = withContext(Dispatchers.IO) {
+                    val recipe = com.antoniopennino.thecut.models.EditRecipe.fromVideoProject(project.sourceName,project)
                     val json = com.antoniopennino.thecut.utils.ProjectSerializer.serialize(recipe)
-                    contentResolver.openOutputStream(uri)?.use { outputStream ->
-                        outputStream.write(json.toByteArray())
-                    }
-                    viewModel.markProjectSaved()
-                    Toast.makeText(this, R.string.str_toast_project_saved, Toast.LENGTH_SHORT).show()
-                    if (shouldQuitAfterSave) {
-                        shouldQuitAfterSave = false
-                        finish()
+                    if (uri.scheme == "file") {
+                        val file = File(requireNotNull(uri.path))
+                        val atomic = android.util.AtomicFile(file)
+                        val out = atomic.startWrite()
+                        try {
+                            out.write(json.toByteArray())
+                            atomic.finishWrite(out)
+                        } catch (e: Exception) {
+                            atomic.failWrite(out)
+                            throw e
+                        }
+                        file.name
+                    } else {
+                        runCatching { contentResolver.takePersistableUriPermission(uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+                        requireNotNull(contentResolver.openOutputStream(uri,"wt")).use { it.write(json.toByteArray()) }
+                        documentName(uri)
                     }
                 }
+                savedTarget = uri
+                if (project == viewModel.project.value) {
+                    viewModel.markProjectSaved()
+                    Toast.makeText(this@VideoEditingActivity,"Proyecto guardado · $location",Toast.LENGTH_LONG).show()
+                    after?.invoke()
+                } else Toast.makeText(this@VideoEditingActivity,"Copia guardada. Hay cambios posteriores.",Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to save project", e)
-                Toast.makeText(this, R.string.str_toast_save_project_failed, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@VideoEditingActivity,"No se pudo guardar. Usá Guardar como.",Toast.LENGTH_LONG).show()
+            } finally { writingProject = false }
+        }
+    }
+
+    private fun documentName(uri: Uri): String = runCatching {
+        if (uri.scheme == "content") contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } else null
+    }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+
+    private fun saveNamedProject(asCopy: Boolean = false, after: (() -> Unit)? = null) {
+        commitActiveEditsIfAny()
+        val project = viewModel.project.value ?: return
+        if (!asCopy) savedTarget?.let { writeNamedProject(it,after); return }
+        val name = android.widget.EditText(this).apply {
+            setSingleLine()
+            setText("Proyecto_${project.createdAt}" + if (asCopy) "_copia" else "")
+            selectAll()
+        }
+        MaterialAlertDialogBuilder(this).setTitle("Guardar proyecto")
+            .setMessage("Formato NGLV (.nglv) · Noel Gilberto López Video\nElegí un nombre y una ubicación.")
+            .setView(name)
+            .setPositiveButton("Mis proyectos") { _, _ ->
+                val file = File(storage.getProjectsDirectory(this),safeName(name.text.toString()))
+                val target = Uri.fromFile(file)
+                if (file.exists()) {
+                    MaterialAlertDialogBuilder(this).setTitle("¿Reemplazar ${file.name}?")
+                        .setPositiveButton("Reemplazar") { _, _ -> writeNamedProject(target,after) }
+                        .setNegativeButton("Cancelar",null).show()
+                } else writeNamedProject(target,after)
+            }.setNeutralButton("Otra carpeta") { _, _ ->
+                pendingSavedAction = after
+                saveProjectLauncher.launch(safeName(name.text.toString()))
+            }.setNegativeButton("Cancelar",null).show()
+    }
+
+    private fun safeName(name: String) = name.trim().removeSuffix(".nglv")
+        .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"),"_").take(90).ifBlank { "Proyecto" } + ".nglv"
+
+    private val openNamedProject = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) switchProject(uri) }
+
+    private fun switchProject(uri: Uri) {
+        if (uri == savedTarget || (savedTarget == null && uri == intent.getParcelableExtra<Uri>("PROJECT_URI"))) return
+        if (documentName(uri).substringAfterLast('.').lowercase() !in setOf("nglv","lcprj","cutproj")) {
+            Toast.makeText(this,"Elegí un archivo de proyecto .nglv",Toast.LENGTH_LONG).show()
+            return
+        }
+        val valid = runCatching {
+            contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(it)
+            }
+        }.getOrNull()
+        if (valid == null) {
+            Toast.makeText(this,"Elegí un proyecto .nglv válido",Toast.LENGTH_LONG).show()
+            return
+        }
+        if (uri.scheme == "content") runCatching {
+            contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val open: () -> Unit = {
+            startActivity(Intent(this,ProjectImportActivity::class.java).apply {
+                putExtra("PROJECT_URI",uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+            finish()
+        }
+        if (!viewModel.hasUnsavedEdits.value) { open(); return }
+        MaterialAlertDialogBuilder(this).setTitle("¿Guardar antes de abrir otro proyecto?")
+            .setPositiveButton("Guardar") { _, _ -> saveNamedProject(after=open) }
+            .setNegativeButton("Descartar cambios") { _, _ -> discardRecovery(); open() }
+            .setNeutralButton("Cancelar",null).show()
+    }
+
+    private fun projectMenu() {
+        if (::player.isInitialized) player.pause()
+        MaterialAlertDialogBuilder(this).setTitle("Proyecto")
+            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…")) { _, choice ->
+                when (choice) {
+                    0 -> showQuitConfirmationDialog()
+                    1 -> {
+                        val recent = storage.getSavedProjects(this)
+                        MaterialAlertDialogBuilder(this).setTitle("Abrir proyecto")
+                            .setItems((recent.map { it.file.name } + "Buscar en archivos…").toTypedArray()) { _, i ->
+                                if (i == recent.size) openNamedProject.launch(arrayOf("*/*"))
+                                else switchProject(Uri.fromFile(recent[i].file))
+                            }.show()
+                    }
+                    2 -> saveNamedProject()
+                    3 -> saveNamedProject(true)
+                    4 -> showQualitySettingsDialog()
+                }
+            }.show()
+    }
+
+    private fun discardRecovery() {
+        discardAutosave = true
+        viewModel.project.value?.let { project ->
+            val name = "Autoguardado_${project.createdAt}.nglv"
+            for (dir in listOf(storage.getProjectsDirectory(this),storage.getPublicProjectsDirectory())) {
+                val file = File(dir,name)
+                if (Uri.fromFile(file) != savedTarget) file.delete()
             }
         }
     }
@@ -885,8 +1012,8 @@ class VideoEditingActivity : AppCompatActivity() {
                         Toast.makeText(this@VideoEditingActivity, R.string.toast_failed_to_select_folder, Toast.LENGTH_SHORT).show()
                     }
                 }
-                override fun onSaveProjectRequested() {
-                    saveProjectLauncher.launch("proyecto.nglv")
+                override fun onExportRequested() {
+                    saveAction()
                 }
                 override fun onCancelExportJob() {
                     lifecycleScope.launch {
@@ -996,7 +1123,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         timelineHorizontalScroll.setOnScrollChangeListener { _, scrollX, _, _, _ ->
-            if (!isProgrammaticScroll) {
+            if (!isProgrammaticScroll && (!::player.isInitialized || !player.isPlaying || isUserScrollingTimeline)) {
                 if (::player.isInitialized && player.playWhenReady) player.pause()
                 var targetMs = (scrollX / pixelsPerMs).toLong()
 
@@ -1761,6 +1888,7 @@ class VideoEditingActivity : AppCompatActivity() {
         return ClipFrame((1-w)/2,(1-h)/2,w,h)
     }
 
+    private var lastCanvasCrop: EditOperation.Crop? = null
     private var framedPreview = false
     private fun previewFrame(frame: ClipFrame?, image: Boolean) {
         if (frame == null && !framedPreview) return
@@ -1768,6 +1896,8 @@ class VideoEditingActivity : AppCompatActivity() {
         if (parent.width <= 0 || parent.height <= 0) return
         val photo = photoSequencePreviewImageView
         if (frame == null || !image) {
+            photo?.scaleX = 1f
+            photo?.scaleY = 1f
             if (photo != null && photo.scaleType == ImageView.ScaleType.FIT_XY) {
                 photo.scaleType = ImageView.ScaleType.FIT_CENTER
                 photo.layoutParams = FrameLayout.LayoutParams(-1,-1)
@@ -1776,13 +1906,23 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         }
         if (frame == null) {
+            playerView.scaleX = 1f
+            playerView.scaleY = 1f
             framedPreview = false
             playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            playerView.layoutParams = FrameLayout.LayoutParams(-1,-1,Gravity.CENTER)
-            playerView.translationX = 0f
-            playerView.translationY = 0f
             val crop = viewModel.project.value?.operations?.filterIsInstance<EditOperation.Crop>()?.lastOrNull()
-            if (crop == null) resetCropPreview() else applyCropPreview(crop.aspectRatio)
+            // Restore the exact crop before the next draw, without a full-frame intermediate layout.
+            if (crop != null && crop.wFraction > 0f && crop.hFraction > 0f) {
+                val w = parent.width / crop.wFraction
+                val h = parent.height / crop.hFraction
+                playerView.layoutParams = FrameLayout.LayoutParams(w.toInt(),h.toInt(),Gravity.TOP or Gravity.START)
+                playerView.translationX = -w * crop.xFraction
+                playerView.translationY = -h * crop.yFraction
+            } else {
+                playerView.layoutParams = FrameLayout.LayoutParams(-1,-1,Gravity.CENTER)
+                playerView.translationX = 0f
+                playerView.translationY = 0f
+            }
             return
         }
         framedPreview = true
@@ -1794,13 +1934,16 @@ class VideoEditingActivity : AppCompatActivity() {
             playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
             playerView
         }
-        val w = (frame.w*parent.width).toInt().coerceAtLeast(1)
-        val h = (frame.h*parent.height).toInt().coerceAtLeast(1)
+        // Keep the decoder surface at a stable size throughout a pinch.
         val lp = target.layoutParams as FrameLayout.LayoutParams
         val g = Gravity.TOP or Gravity.START
-        if (lp.width != w || lp.height != h || lp.gravity != g) {
-            target.layoutParams = FrameLayout.LayoutParams(w,h,g)
+        if (lp.width != -1 || lp.height != -1 || lp.gravity != g) {
+            target.layoutParams = FrameLayout.LayoutParams(-1,-1,g)
         }
+        target.pivotX = 0f
+        target.pivotY = 0f
+        target.scaleX = frame.w
+        target.scaleY = frame.h
         target.translationX = frame.x*parent.width
         target.translationY = frame.y*parent.height
     }
@@ -2311,11 +2454,11 @@ class VideoEditingActivity : AppCompatActivity() {
         tvPreviewBadge = findViewById(R.id.tvPreviewBadge)
 
         btnSaveText.setBounceClickListener {
-            saveAction()
+            showQualitySettingsDialog()
         }
 
         btnSaveDropdown.setBounceClickListener {
-            showQualitySettingsDialog()
+            projectMenu()
         }
 
         // Tool Buttons with proper scoping
@@ -2380,24 +2523,7 @@ class VideoEditingActivity : AppCompatActivity() {
             }
 
             val btnSaveProjectQuick = findViewById<ImageButton>(R.id.btnSaveProjectQuick)
-            btnSaveProjectQuick?.setBounceClickListener {
-                val currentProj = viewModel.project.value
-                if (currentProj != null) {
-                    val savedFile = com.antoniopennino.thecut.utils.ProjectStorageManager.saveProject(this, currentProj)
-                    if (savedFile != null) {
-                        viewModel.markProjectSaved()
-                    }
-                }
-            }
-
-            lifecycleScope.launch {
-                viewModel.hasUnsavedEdits.collect { hasUnsaved ->
-                    btnSaveProjectQuick?.apply {
-                        isEnabled = hasUnsaved
-                        alpha = if (hasUnsaved) 1.0f else 0.35f
-                    }
-                }
-            }
+            btnSaveProjectQuick?.setBounceClickListener { saveNamedProject() }
         } catch (e: Exception) {
             Log.d(TAG, "Undo/Redo/Preview buttons not found in layout (optional)")
         }
@@ -2420,11 +2546,11 @@ class VideoEditingActivity : AppCompatActivity() {
             }
         }
         
-        val hasOps = viewModel.project.value?.hasOperations() == true
+        val hasOps = viewModel.project.value != null
         if (::layoutSaveSplit.isInitialized && ::btnSaveText.isInitialized && ::btnSaveDropdown.isInitialized) {
             layoutSaveSplit.alpha = if (isBusy || !hasOps) 0.4f else 1.0f
             btnSaveText.isEnabled = !isBusy && hasOps
-            btnSaveDropdown.isEnabled = !isBusy && hasOps
+            btnSaveDropdown.isEnabled = !isBusy
         }
         
         if (::btnPreview.isInitialized) {
@@ -2590,13 +2716,12 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
 
                     updateFrameInfo(project)
-                    val cropOps = project.operations.filterIsInstance<EditOperation.Crop>()
-                    if (cropOps.isNotEmpty()) {
-                        applyCropPreview(cropOps.last().aspectRatio)
-                    } else {
-                        resetCropPreview()
+                    val crop = project.operations.filterIsInstance<EditOperation.Crop>().lastOrNull()
+                    if (!adjustingFrame && (!framedPreview || crop != lastCanvasCrop)) {
+                        if (crop != null) applyCropPreview(crop.aspectRatio) else resetCropPreview()
                     }
-                    
+                    lastCanvasCrop = crop
+                    if (isVideoLoaded && ::player.isInitialized && !adjustingFrame && !preparingBatch) syncUiWithPlayer()
                     updateCanvasBackgroundPreview()
                     renderTracks(project)
                     updateLayerReorderButtons()
@@ -2675,17 +2800,12 @@ class VideoEditingActivity : AppCompatActivity() {
         val insertAt = parent.indexOfChild(canvasContainer) + 1
         parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        val diamond = TextView(this).apply {
+        val diamond = findViewById<TextView>(R.id.frameDiamondButton).apply {
             text = "◇+"
-            textSize = 20f
-            gravity = Gravity.CENTER
-            setTextColor(android.graphics.Color.WHITE)
-            setBackgroundResource(R.drawable.rounded_time_bg)
+            textSize = 16f
             contentDescription = "Añadir o quitar punto de encuadre"
         }
         frameDiamond = diamond
-        parent.addView(diamond, FrameLayout.LayoutParams((56*density).toInt(),(44*density).toInt(),
-            Gravity.TOP or Gravity.END).apply { setMargins(0,(10*density).toInt(),(12*density).toInt(),0) })
         var sourceMs = 0L
         var tolerance = 0L
         var track: ClipFrame? = null
@@ -2949,19 +3069,22 @@ class VideoEditingActivity : AppCompatActivity() {
             mainVideoMaskContainer?.clipChildren = true
             mainVideoMaskContainer?.clipToPadding = true
 
-            // 2. Scale playerView so the crop box fills canvasContainer
-            val fullWidth = canvasW / wFrac
-            val fullHeight = canvasH / hFrac
+            if (!adjustingFrame && !framedPreview) {
+                // 2. Scale playerView so the crop box fills canvasContainer
+                val fullWidth = canvasW / wFrac
+                val fullHeight = canvasH / hFrac
 
-            val playerLp = playerView.layoutParams as FrameLayout.LayoutParams
-            playerLp.width = fullWidth.toInt()
-            playerLp.height = fullHeight.toInt()
-            playerLp.gravity = Gravity.TOP or Gravity.START
-            playerView.layoutParams = playerLp
-            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                val playerLp = playerView.layoutParams as FrameLayout.LayoutParams
+                playerLp.width = fullWidth.toInt()
+                playerLp.height = fullHeight.toInt()
+                playerLp.gravity = Gravity.TOP or Gravity.START
+                playerView.layoutParams = playerLp
+                playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
 
-            playerView.translationX = -fullWidth * xFrac
-            playerView.translationY = -fullHeight * yFrac
+                playerView.translationX = -fullWidth * xFrac
+                playerView.translationY = -fullHeight * yFrac
+
+            }
 
             val hwCanvas = findViewById<com.antoniopennino.thecut.customviews.HandwritingCanvasView>(R.id.handwritingCanvasView)
             val overlays = listOf(textOverlayView, draggableTextOverlay, imageOverlayView, draggableImageOverlay, cropOverlayView, videoMaskOverlayView, hwCanvas)
@@ -3011,14 +3134,17 @@ class VideoEditingActivity : AppCompatActivity() {
             canvasLp.gravity = Gravity.CENTER
             canvasContainer.layoutParams = canvasLp
 
-            val playerLp = playerView.layoutParams as FrameLayout.LayoutParams
-            playerLp.width = FrameLayout.LayoutParams.MATCH_PARENT
-            playerLp.height = FrameLayout.LayoutParams.MATCH_PARENT
-            playerLp.gravity = Gravity.CENTER
-            playerView.layoutParams = playerLp
-            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            playerView.translationX = 0f
-            playerView.translationY = 0f
+            if (!adjustingFrame && !framedPreview) {
+                val playerLp = playerView.layoutParams as FrameLayout.LayoutParams
+                playerLp.width = FrameLayout.LayoutParams.MATCH_PARENT
+                playerLp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                playerLp.gravity = Gravity.CENTER
+                playerView.layoutParams = playerLp
+                playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                playerView.translationX = 0f
+                playerView.translationY = 0f
+
+            }
 
             val hwCanvas = findViewById<com.antoniopennino.thecut.customviews.HandwritingCanvasView>(R.id.handwritingCanvasView)
             val overlays = listOf(textOverlayView, draggableTextOverlay, imageOverlayView, draggableImageOverlay, cropOverlayView, videoMaskOverlayView, hwCanvas)
@@ -5359,11 +5485,19 @@ class VideoEditingActivity : AppCompatActivity() {
      * KEY FIX: fontFilePath (populated in onCreate from assets/fonts/Roboto-Regular.ttf)
      * is now passed to buildConsolidatedFFmpegCommand so drawtext gets a valid fontfile= path.
      */
-    private fun saveAction() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private val notifyPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { allowed ->
+        if (!allowed) Toast.makeText(this,"Sin permiso, el progreso solo se verá en la app",Toast.LENGTH_LONG).show()
+        saveAction(false)
+    }
+
+    private fun saveAction(askPermission: Boolean = true) {
+        if (viewModel.uiState.value.isExporting) return
+        if (::player.isInitialized) player.pause()
+        if (askPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-                android.widget.Toast.makeText(this, R.string.str_toast_grant_notification, android.widget.Toast.LENGTH_LONG).show()
+                notifyPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                 return
             }
         }
@@ -5462,7 +5596,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun showQualitySettingsDialog() {
-        exportDelegate.showQualitySettingsDialog()
+        exportDelegate.showQualitySettingsDialog(getTotalSequenceDuration())
     }
 
     private fun exportVideoFile(uri: Uri) {
@@ -5608,6 +5742,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(reader)
                     }
                     val project = editRecipe.toVideoProject()
+                    if (documentName(projectUri).endsWith(".nglv",true)) savedTarget = projectUri
                     viewModel.loadProject(project)
                     videoUri = project.sourceUri
                 }
@@ -5804,7 +5939,7 @@ class VideoEditingActivity : AppCompatActivity() {
         for (i in 0 until minOf(index, chunkDurationsMs.size)) {
             pos += chunkDurationsMs[i]
         }
-        return pos + player.currentPosition
+        return pos + player.currentPosition.coerceIn(0L,chunkDurationsMs.getOrNull(index) ?: Long.MAX_VALUE)
     }
 
     private fun getVideoSequenceDuration(): Long =
@@ -6144,6 +6279,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         if (index < chunkDurationsMs.size) {
             if (player.currentMediaItemIndex != index || kotlin.math.abs(player.currentPosition - remainingPos) > 25L) {
+                explicitAudioSeek = true
                 player.seekTo(index, remainingPos)
             }
         } else if (chunkDurationsMs.isNotEmpty()) {
@@ -6232,6 +6368,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     if (!preparingBatch) showLoading("Preparando GIF animado…")
                     withContext(Dispatchers.IO) { prepareGifForTimeline(originalUri, 0, rest.size+1).first }
                 } else originalUri
+                if (targetUri != originalUri) viewModel.usePreparedGif(originalUri,targetUri)
                 val isImg = isImageUri(targetUri)
 
                 if (isImg) {
@@ -6540,6 +6677,7 @@ class VideoEditingActivity : AppCompatActivity() {
         updateTimelineAddButtonPosition()
     }
 
+    private var explicitAudioSeek = true
     private fun syncTimelineAudio() {
         if (!::player.isInitialized || !::viewModel.isInitialized) return
         val ops = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>().orEmpty()
@@ -6573,6 +6711,15 @@ class VideoEditingActivity : AppCompatActivity() {
             val sourceMs = op.internalStartMs + offset
             val inRange = globalMs >= start && globalMs < end &&
                 (op.internalEndMs <= 0L || sourceMs < op.internalEndMs)
+            if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
+                audio.isPlaying && !isShowingPreview && inRange && !explicitAudioSeek) {
+                // Give the decoder one short rebuffer at a cut without interrupting narration.
+                customVideoSeeker.postDelayed({
+                    if (::player.isInitialized && !isDestroyed && !player.isPlaying &&
+                        timelineAudioPlayers[op.id]?.second === audio) audio.pause()
+                }, 120L)
+                continue
+            }
             if (!player.isPlaying || isShowingPreview || !inRange) {
                 audio.pause()
                 continue
@@ -6580,7 +6727,7 @@ class VideoEditingActivity : AppCompatActivity() {
             // A decoder stall at a cut can briefly pause playback. Resume in place
             // instead of seeking the narration again for a few milliseconds.
             val drift = kotlin.math.abs(audio.currentPosition - sourceMs)
-            if ((!audio.playWhenReady && (drift > 60L || audio.playbackState == Player.STATE_ENDED)) ||
+            if ((!audio.playWhenReady && (drift > 200L || audio.playbackState == Player.STATE_ENDED || explicitAudioSeek)) ||
                 (drift > 750L && audio.playbackState == Player.STATE_READY)) {
                 audio.seekTo(sourceMs.coerceAtLeast(0L))
             }
@@ -6614,6 +6761,7 @@ class VideoEditingActivity : AppCompatActivity() {
             audio.volume = if (player.volume == 0f) 0f else (op.volume.coerceAtMost(1f) * fadeIn * fadeOut).coerceIn(0f, 1f)
             audio.playWhenReady = true
         }
+        if (player.isPlaying) explicitAudioSeek = false
     }
 
     private fun rebuildPlayerSource(sequenceItems: List<com.antoniopennino.thecut.models.EditOperation.MergeItem>, totalSequenceDuration: Long) {
@@ -6683,11 +6831,11 @@ class VideoEditingActivity : AppCompatActivity() {
                     } else if (clipStartUs < clipEndUs) {
                         val baseVideoSource = mediaSourceFactory.createMediaSource(videoMediaItem)
                         val clippedSource = com.google.android.exoplayer2.source.ClippingMediaSource(
-                            baseVideoSource, clipStartUs, clipEndUs, false, false, true
+                            baseVideoSource, clipStartUs, clipEndUs, true, false, false
                         )
                         // Sparse GIF proxies can end before their declared last frame delay.
                         // Use the planned duration as the first (clock) source, even for old projects.
-                        if (item.uri.lastPathSegment?.startsWith("gif_") == true &&
+                        if (clipStartUs == 0L && item.uri.lastPathSegment?.startsWith("gif_") == true &&
                             item.uri.path?.contains("/nglv_media/") == true) {
                             val videoOnly = com.google.android.exoplayer2.source.FilteringMediaSource(
                                 clippedSource, com.google.android.exoplayer2.C.TRACK_TYPE_VIDEO)
@@ -8131,8 +8279,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnSaveAndQuit).setBounceClickListener {
             bottomSheet.dismiss()
-            shouldQuitAfterSave = true
-            saveProjectLauncher.launch("proyecto.nglv")
+            saveNamedProject(after = { finish() })
         }
 
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnKeepEditing).setBounceClickListener {
@@ -8141,12 +8288,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         view.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnDiscard).setBounceClickListener {
             bottomSheet.dismiss()
-            discardAutosave = true
-            viewModel.project.value?.let { project ->
-                val name = "Autoguardado_${project.createdAt}.nglv"
-                File(com.antoniopennino.thecut.utils.ProjectStorageManager.getProjectsDirectory(this), name).delete()
-                File(com.antoniopennino.thecut.utils.ProjectStorageManager.getPublicProjectsDirectory(), name).delete()
-            }
+            discardRecovery()
             finish()
         }
 

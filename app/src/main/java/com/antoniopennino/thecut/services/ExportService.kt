@@ -27,6 +27,7 @@ import java.io.File
 class ExportService : Service() {
 
     private val TAG = "ExportService"
+    private val PROGRESS_CHANNEL = "NoelExportProgressSilent"
     private val CHANNEL_ID = "ExportChannel"
     private val NOTIFICATION_ID = 1001
 
@@ -68,7 +69,8 @@ class ExportService : Service() {
         val durationSecs = intent.getDoubleExtra(EXTRA_TOTAL_DURATION_SECS, 0.0)
         val isAudioOnly = intent.getBooleanExtra(EXTRA_IS_AUDIO_ONLY, false)
 
-        startForeground(NOTIFICATION_ID, buildNotification(0, "Exporting..."))
+        var lastPercent = -1
+        startForeground(NOTIFICATION_ID, buildNotification(0, "Exportando…"))
 
         serviceScope.launch {
             try {
@@ -76,8 +78,12 @@ class ExportService : Service() {
                     ffmpegCommand = command,
                     totalDurationSecs = durationSecs,
                     onProgress = { progress ->
-                        updateNotification(progress, "Exporting...")
-                        broadcastProgress(progress)
+                        val percent = progress.coerceIn(0,99)
+                        if (percent > lastPercent) {
+                            lastPercent = percent
+                            updateNotification(percent, "Exportando…")
+                            broadcastProgress(percent)
+                        }
                     }
                 )
 
@@ -88,16 +94,16 @@ class ExportService : Service() {
                     is FFmpegRenderEngine.RenderResult.Success -> {
                         val savedUri = saveVideoToGallery(tempFile, isAudioOnly)
                         if (savedUri != null) {
-                            showCompletionNotification("Export Complete", "Video saved to gallery", savedUri)
+                            showCompletionNotification("Exportación completada", if (isAudioOnly) "Audio guardado" else "Video guardado", savedUri)
                             broadcastSuccess(savedUri.toString())
                             Log.d(TAG, "Export successful: $savedUri")
                         } else {
-                            showCompletionNotification("Export Failed", "Failed to save video to gallery", null)
+                            showCompletionNotification("Error al exportar", "Failed to save video to gallery", null)
                             broadcastFailure("Failed to save video to gallery")
                         }
                     }
                     is FFmpegRenderEngine.RenderResult.Failure -> {
-                        showCompletionNotification("Export Failed", "Error during rendering", null)
+                        showCompletionNotification("Error al exportar", "Error during rendering", null)
                         broadcastFailure(result.error)
                         Log.e(TAG, "Export failed: ${result.error}")
                     }
@@ -113,7 +119,7 @@ class ExportService : Service() {
 
             } catch (e: Exception) {
                 Log.e(TAG, "Export exception", e)
-                showCompletionNotification("Export Failed", e.message ?: "Unknown error", null)
+                showCompletionNotification("Error al exportar", e.message ?: "Unknown error", null)
                 broadcastFailure(e.message ?: "Unknown error")
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -133,20 +139,27 @@ class ExportService : Service() {
             )
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
+            manager.createNotificationChannel(NotificationChannel(PROGRESS_CHANNEL,
+                "Progreso de exportación", NotificationManager.IMPORTANCE_LOW).apply {
+                enableVibration(false)
+                enableLights(false)
+                setSound(null,null)
+            })
         }
     }
 
     private fun buildNotification(progress: Int, title: String): Notification {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        val intent = packageManager.getLaunchIntentForPackage(packageName) ?: Intent(this, MainActivity::class.java)
         val pendingIntent = PendingIntent.getActivity(
             this, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, PROGRESS_CHANNEL)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentTitle(title)
-            .setContentText(if (progress > 0) "$progress%" else "Starting...")
+            .setContentText(if (progress > 0) "$progress%" else "Iniciando…")
             .setSmallIcon(R.drawable.ic_save_24)
             .setProgress(100, progress, progress == 0)
             .setContentIntent(pendingIntent)
@@ -182,7 +195,7 @@ class ExportService : Service() {
             .build()
 
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID + 1, notification)
+        manager.notify(1010, notification)
     }
 
     private fun broadcastProgress(progress: Int) {
@@ -229,7 +242,7 @@ class ExportService : Service() {
                     "${prefix}${System.currentTimeMillis()}$ext"
                 )
                 if (newFileUri != null) {
-                    contentResolver.openOutputStream(newFileUri)?.use { output ->
+                    requireNotNull(contentResolver.openOutputStream(newFileUri)).use { output ->
                         videoFile.inputStream().use { input -> input.copyTo(output) }
                     }
                     return newFileUri
@@ -252,7 +265,7 @@ class ExportService : Service() {
             val collectionUri = if (isAudioOnly) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
             val uri = contentResolver.insert(collectionUri, contentValues)
             uri?.let {
-                contentResolver.openOutputStream(it)?.use { output ->
+                requireNotNull(contentResolver.openOutputStream(it)).use { output ->
                     videoFile.inputStream().use { input -> input.copyTo(output) }
                 }
                 it
