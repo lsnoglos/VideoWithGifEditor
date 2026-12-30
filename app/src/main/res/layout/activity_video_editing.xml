@@ -379,8 +379,11 @@
                     android:orientation="horizontal"
                     android:gravity="end|center_vertical">
 
-                    <TextView
+                    <ImageButton
                         android:id="@+id/frameDiamondButton"
+                        android:src="@drawable/ic_key_add"
+                        android:padding="3dp"
+                        android:scaleType="fitCenter"
                         android:layout_width="0dp"
                         android:layout_weight="1"
                         android:layout_height="40dp"

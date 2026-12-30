@@ -853,10 +853,10 @@ class VideoEditingActivity : AppCompatActivity() {
             isMagnetEnabled = !isMagnetEnabled
             if (isMagnetEnabled) {
                 btnMagnet.setImageResource(R.drawable.ic_magnet_24)
-                Toast.makeText(this, R.string.toast_snapping_enabled, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Imán activo · Ajusta el cursor a cortes y ritmos", Toast.LENGTH_SHORT).show()
             } else {
                 btnMagnet.setImageResource(R.drawable.ic_magnet_off_24)
-                Toast.makeText(this, R.string.toast_snapping_disabled, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Imán desactivado · Desplazamiento libre", Toast.LENGTH_SHORT).show()
             }
             draggableTextOverlay?.isSnappingEnabled = isMagnetEnabled
             draggableImageOverlay?.isSnappingEnabled = isMagnetEnabled
@@ -1168,7 +1168,33 @@ class VideoEditingActivity : AppCompatActivity() {
             zoom = scaleDetector.also { it.isQuickScaleEnabled = false }
             pausePlayback = { if (::player.isInitialized && player.playWhenReady) player.pause() }
         }
+        var blankDownX = 0f
+        var blankDownY = 0f
+        var blankTap = false
+        val tapSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop
         timelineHorizontalScroll.setOnTouchListener { _, event ->
+            // Track handles consume their own taps. Here only empty space remains.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    blankDownX = event.rawX
+                    blankDownY = event.rawY
+                    blankTap = true
+                }
+                MotionEvent.ACTION_MOVE -> if (kotlin.math.hypot(event.rawX-blankDownX,event.rawY-blankDownY) > tapSlop) blankTap = false
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> blankTap = false
+                MotionEvent.ACTION_UP -> if (blankTap && !scaleDetector.isInProgress) {
+                    blankTap = false
+                    if (selectedVideoIndex != null) {
+                        selectedVideoIndex = null
+                        exitVideoEditingMode()
+                        viewModel.project.value?.let { renderTracks(it) }
+                    }
+                    if (viewModel.selectedOperationId.value != null) {
+                        commitActiveEditsIfAny()
+                        viewModel.selectOperation(null)
+                    }
+                }
+            }
             if (scaleDetector.isInProgress) {
                 true
             } else {
@@ -2771,7 +2797,14 @@ class VideoEditingActivity : AppCompatActivity() {
      * The frame follows the crop used by export. One finger pans the source;
      * two fingers change the crop size without changing its aspect ratio.
      */
-    private var frameDiamond: TextView? = null
+    private var frameDiamond: ImageButton? = null
+    private fun showDiamond(here: Boolean) {
+        val button = frameDiamond ?: return
+        if (button.tag == here) return
+        button.tag = here
+        button.setImageResource(if (here) R.drawable.ic_key_remove else R.drawable.ic_key_add)
+        button.contentDescription = if (here) "Quitar punto de encuadre" else "Añadir punto de encuadre"
+    }
     private var adjustingFrame = false
     private fun EditOperation.MergeItem.frameTime(local: Long) =
         trimStartMs + (local.coerceIn(0L,trimmedDurationMs)*speed).toLong()
@@ -2800,12 +2833,9 @@ class VideoEditingActivity : AppCompatActivity() {
         val insertAt = parent.indexOfChild(canvasContainer) + 1
         parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        val diamond = findViewById<TextView>(R.id.frameDiamondButton).apply {
-            text = "◇+"
-            textSize = 16f
-            contentDescription = "Añadir o quitar punto de encuadre"
-        }
+        val diamond = findViewById<ImageButton>(R.id.frameDiamondButton)
         frameDiamond = diamond
+        showDiamond(false)
         var sourceMs = 0L
         var tolerance = 0L
         var track: ClipFrame? = null
@@ -2902,7 +2932,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 val next = (track ?: current).edit(sourceMs,current,tolerance,true)
                 viewModel.setClipFrame(index,next)
                 previewFrame(next.at(sourceMs),image)
-                diamond.text = if (next.points.orEmpty().any { it.ms == sourceMs }) "◆−" else "◇+"
+                showDiamond(next.points.orEmpty().any { kotlin.math.abs(it.ms-sourceMs) <= tolerance })
             }
         }
         touchLayer.setOnTouchListener { _, event ->
@@ -4295,42 +4325,55 @@ class VideoEditingActivity : AppCompatActivity() {
             val op = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()?.find { it.id == id }
             if (op != null) showAudioMiniEditor(op)
         }
-        findViewById<View>(R.id.audioQuickCloseGap)?.setOnClickListener { closeSelectedAudioGap() }
+        findViewById<View>(R.id.audioQuickLeft).setOnClickListener { alignAudio(-1) }
+        findViewById<View>(R.id.audioQuickRight).setOnClickListener { alignAudio(1) }
+        findViewById<View>(R.id.audioQuickPack).setOnClickListener { alignAudio(0) }
     }
 
-    private fun closeSelectedAudioGap() {
-        val selectedId = viewModel.selectedOperationId.value ?: return
-        val audio = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>().orEmpty()
-        val selected = audio.find { it.id == selectedId } ?: return
-        val start = selected.startTimeMs ?: 0L
-        val previousEnd = audio.asSequence().filter { it.id != selected.id }
-            .mapNotNull { it.endTimeMs }.filter { it <= start }.maxOrNull() ?: 0L
-        val shift = start - previousEnd
-        if (shift <= 0L) {
-            Toast.makeText(this, "Ya está junto al fragmento anterior", Toast.LENGTH_SHORT).show()
+    private fun alignAudio(direction: Int) {
+        val id = viewModel.selectedOperationId.value ?: return
+        val clips = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>()
+            ?.sortedBy { it.startTimeMs ?: 0L } ?: return
+        val duration = getTotalSequenceDuration()
+        fun start(c: EditOperation.AddBackgroundAudio) = c.startTimeMs ?: 0L
+        fun end(c: EditOperation.AddBackgroundAudio) = c.endTimeMs ?: duration
+        val selected = clips.find { it.id == id } ?: return
+        val shifts = mutableMapOf<String,Long>()
+        if (direction == 0) {
+            // Remove only global silence. Overlapping layers keep their relative position.
+            var edge = 0L
+            var removed = 0L
+            for (clip in clips) {
+                removed += (start(clip)-edge).coerceAtLeast(0L)
+                shifts[clip.id] = -removed
+                edge = maxOf(edge,end(clip))
+            }
+        } else {
+            val left = direction < 0
+            val boundary = if (left) clips.map { end(it) }.filter { it <= start(selected) }.maxOrNull() ?: 0L
+                else clips.map { start(it) }.filter { it >= end(selected) }.minOrNull() ?: duration
+            val shift = boundary - if (left) start(selected) else end(selected)
+            var current = selected
+            while (current.id !in shifts) {
+                shifts[current.id] = shift
+                current = clips.singleOrNull { other ->
+                    other.id !in shifts && other.audioUri == selected.audioUri &&
+                        (if (left) start(other) == end(current) else end(other) == start(current))
+                } ?: break
+            }
+        }
+        if (shifts.values.all { it == 0L }) {
+            Toast.makeText(this,"No hay espacio para cerrar",Toast.LENGTH_SHORT).show()
             return
         }
-        val ids = mutableSetOf(selected.id)
-        var end = selected.endTimeMs ?: start
-        while (true) {
-            val next = audio.filter {
-                it.id !in ids && it.audioUri == selected.audioUri &&
-                    kotlin.math.abs((it.startTimeMs ?: 0L) - end) <= 50L
-            }
-            if (next.size != 1) break
-            val item = next[0]
-            ids.add(item.id)
-            end = item.endTimeMs ?: break
-        }
-        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Cerrar espacio de audio") { ops ->
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Alinear audio") { ops ->
             ops.map { op ->
-                if (op is EditOperation.AddBackgroundAudio && op.id in ids) {
-                    op.copy(startTimeMs = ((op.startTimeMs ?: 0L) - shift).coerceAtLeast(0L),
-                        endTimeMs = op.endTimeMs?.let { it - shift })
+                if (op is EditOperation.AddBackgroundAudio && op.id in shifts) {
+                    val delta = shifts.getValue(op.id)
+                    op.copy(startTimeMs=start(op)+delta,endTimeMs=end(op)+delta)
                 } else op
             }
         })
-        Toast.makeText(this, "Se cerró el espacio", Toast.LENGTH_SHORT).show()
     }
 
     private fun splitSelectedAudio() {
@@ -4704,7 +4747,7 @@ class VideoEditingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             showLoading("Applying speed changes...")
             val outputFileName = "proxy_speed_${System.currentTimeMillis()}.mp4"
-            val outputFilePath = java.io.File(cacheDir, outputFileName).absolutePath
+            val outputFilePath = File(File(filesDir, "nglv_media").apply { mkdirs() }, outputFileName).absolutePath
 
             val result = ffmpegEngine.generateSpeedProxy(
                 sourceFilePath = getFilePathFromUri(item.uri) ?: "",
@@ -4824,7 +4867,7 @@ class VideoEditingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             showLoading("Restoring forward video...")
             val outputFileName = "proxy_speed_${System.currentTimeMillis()}.mp4"
-            val outputFilePath = java.io.File(cacheDir, outputFileName).absolutePath
+            val outputFilePath = File(File(filesDir, "nglv_media").apply { mkdirs() }, outputFileName).absolutePath
 
             val result = ffmpegEngine.generateSpeedProxy(
                 sourceFilePath = getFilePathFromUri(item.uri) ?: "",
@@ -5115,10 +5158,10 @@ class VideoEditingActivity : AppCompatActivity() {
                 val clipStart = sequence.take(index).sumOf { it.trimmedDurationMs }
                 val extracted = EditOperation.AddBackgroundAudio(
                     audioUri = Uri.fromFile(output),
-                    internalStartMs = if (item.proxyUri != null) 0L else item.trimStartMs,
-                    internalEndMs = if (item.proxyUri != null) item.trimmedDurationMs else item.trimEndMs,
+                    internalStartMs = if (item.proxyUri != null) item.proxyOffsetMs else item.trimStartMs,
+                    internalEndMs = if (item.proxyUri != null) item.proxyOffsetMs + item.trimmedDurationMs else item.trimEndMs,
                     startTimeMs = clipStart, endTimeMs = clipStart + item.trimmedDurationMs,
-                    originalDurationMs = if (item.proxyUri != null) item.trimmedDurationMs else item.durationMs,
+                    originalDurationMs = if (item.proxyUri != null) item.proxyOffsetMs + item.trimmedDurationMs else item.durationMs,
                     extractedFromSegmentIndex = index
                 )
                 viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Separar audio") { ops ->
@@ -5920,6 +5963,7 @@ class VideoEditingActivity : AppCompatActivity() {
             isReversed = isReversed,
             isMirrored = isMirrored,
             proxyUri = proxyUri,
+            proxyOffsetMs = speedOp?.proxyOffsetMs ?: 0L,
             scrubProxyUri = viewModel.project.value?.scrubProxyUri,
             maskConfig = maskConfig,
             isImage = isMainImg
@@ -6151,11 +6195,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 val sourceMs = activeItem.frameTime(relTimeMs)
                 val framing = activeAdjust?.framing
                 if (!adjustingFrame) previewFrame(if (afterVideo) null else framing?.at(sourceMs), isImage)
-                frameDiamond?.let { button ->
-                    val here = framing?.points.orEmpty().any { kotlin.math.abs(it.ms-sourceMs) <= activeItem.frameTolerance() }
-                    val label = if (here) "◆−" else "◇+"
-                    if (button.text.toString() != label) button.text = label
-                }
+                showDiamond(framing?.points.orEmpty().any { kotlin.math.abs(it.ms-sourceMs) <= activeItem.frameTolerance() })
                 val visualKey = if (afterVideo) "black" else if (isImage) "image:${activeItem.uri}" else "video"
                 if (previewVisualKey != visualKey) {
                     previewVisualKey = visualKey
@@ -6281,6 +6321,7 @@ class VideoEditingActivity : AppCompatActivity() {
             if (player.currentMediaItemIndex != index || kotlin.math.abs(player.currentPosition - remainingPos) > 25L) {
                 explicitAudioSeek = true
                 player.seekTo(index, remainingPos)
+                if (!player.playWhenReady) syncTimelineAudio()
             }
         } else if (chunkDurationsMs.isNotEmpty()) {
             val lastIndex = chunkDurationsMs.size - 1
@@ -6678,9 +6719,32 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private var explicitAudioSeek = true
+    private var audioCacheProject: VideoProject? = null
+    private var continuousTracks = emptyList<EditOperation.AddBackgroundAudio>()
+
+    // A split with no edit on either side should not start a second decoder.
+    private fun playbackTracks(project: VideoProject): List<EditOperation.AddBackgroundAudio> {
+        if (project === audioCacheProject) return continuousTracks
+        val result = mutableListOf<EditOperation.AddBackgroundAudio>()
+        for (op in project.operations.filterIsInstance<EditOperation.AddBackgroundAudio>().sortedBy { it.startTimeMs ?: 0L }) {
+            val previous = result.indexOfLast { a ->
+                a.audioUri == op.audioUri && a.endTimeMs == op.startTimeMs &&
+                    a.internalEndMs == op.internalStartMs && a.volume == op.volume &&
+                    a.fadeOutDurationMs == 0L && op.fadeInDurationMs == 0L &&
+                    a.fadeInDurationMs <= (a.endTimeMs ?: 0L) - (a.startTimeMs ?: 0L)
+            }
+            if (previous < 0) result.add(op)
+            else result[previous] = result[previous].copy(endTimeMs=op.endTimeMs,
+                internalEndMs=op.internalEndMs,fadeOutDurationMs=op.fadeOutDurationMs)
+        }
+        continuousTracks = result
+        audioCacheProject = project
+        return result
+    }
+
     private fun syncTimelineAudio() {
         if (!::player.isInitialized || !::viewModel.isInitialized) return
-        val ops = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddBackgroundAudio>().orEmpty()
+        val ops = viewModel.project.value?.let { playbackTracks(it) }.orEmpty()
         val activeIds = ops.map { it.id }.toSet()
         val iterator = timelineAudioPlayers.iterator()
         while (iterator.hasNext()) {
@@ -6696,8 +6760,14 @@ class VideoEditingActivity : AppCompatActivity() {
         val globalMs = getGlobalPosition()
         for (op in ops) {
             val audio = timelineAudioPlayers[op.id]?.second ?: try {
+                val extractors = com.google.android.exoplayer2.extractor.DefaultExtractorsFactory()
+                    .setMp3ExtractorFlags(com.google.android.exoplayer2.extractor.mp3.Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING)
+                val media = com.google.android.exoplayer2.source.ProgressiveMediaSource.Factory(
+                    com.google.android.exoplayer2.upstream.DefaultDataSource.Factory(this),extractors)
+                    .createMediaSource(MediaItem.fromUri(op.audioUri))
                 ExoPlayer.Builder(this).build().also { p ->
-                    p.setMediaItem(MediaItem.fromUri(op.audioUri))
+                    p.setSeekParameters(com.google.android.exoplayer2.SeekParameters.EXACT)
+                    p.setMediaSource(media,op.internalStartMs + (globalMs-(op.startTimeMs ?: 0L)).coerceAtLeast(0L))
                     p.prepare()
                     timelineAudioPlayers[op.id] = op.audioUri to p
                 }
@@ -6711,26 +6781,30 @@ class VideoEditingActivity : AppCompatActivity() {
             val sourceMs = op.internalStartMs + offset
             val inRange = globalMs >= start && globalMs < end &&
                 (op.internalEndMs <= 0L || sourceMs < op.internalEndMs)
+            // Decoder changes between video windows do not change narration time.
             if (player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
-                audio.isPlaying && !isShowingPreview && inRange && !explicitAudioSeek) {
-                // Give the decoder one short rebuffer at a cut without interrupting narration.
+                !isShowingPreview && !explicitAudioSeek && audio.isPlaying && inRange) {
                 customVideoSeeker.postDelayed({
-                    if (::player.isInitialized && !isDestroyed && !player.isPlaying &&
-                        timelineAudioPlayers[op.id]?.second === audio) audio.pause()
-                }, 120L)
+                    if (!isDestroyed && !player.isPlaying && timelineAudioPlayers[op.id]?.second === audio)
+                        audio.pause()
+                }, 180L)
                 continue
             }
-            if (!player.isPlaying || isShowingPreview || !inRange) {
+            if (isShowingPreview || !inRange || !player.isPlaying) {
                 audio.pause()
+                // Cue future clips before their boundary, including after rewinding.
+                val cue = if (globalMs < start) op.internalStartMs else sourceMs
+                if ((globalMs < start || inRange) && kotlin.math.abs(audio.currentPosition-cue) > 25L)
+                    audio.seekTo(cue)
                 continue
             }
-            // A decoder stall at a cut can briefly pause playback. Resume in place
-            // instead of seeking the narration again for a few milliseconds.
-            val drift = kotlin.math.abs(audio.currentPosition - sourceMs)
-            if ((!audio.playWhenReady && (drift > 200L || audio.playbackState == Player.STATE_ENDED || explicitAudioSeek)) ||
-                (drift > 750L && audio.playbackState == Player.STATE_READY)) {
-                audio.seekTo(sourceMs.coerceAtLeast(0L))
-            }
+            val errorMs = sourceMs-audio.currentPosition
+            val correct = explicitAudioSeek || !audio.playWhenReady && kotlin.math.abs(errorMs) > 400L
+            if (correct && kotlin.math.abs(errorMs) > 25L) audio.seekTo(sourceMs)
+            // Ease minor clock drift back into sync without skipping words.
+            val rate = if (correct || kotlin.math.abs(errorMs) < 35L) 1f
+                else if (errorMs > 0L) 1.035f else 0.965f
+            if (audio.playbackParameters.speed != rate) audio.setPlaybackSpeed(rate)
             val fadeIn = if (op.fadeInDurationMs > 0L)
                 (offset.toFloat() / op.fadeInDurationMs).coerceIn(0f, 1f) else 1f
             val fadeOut = if (op.fadeOutDurationMs > 0L)
@@ -7137,6 +7211,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     val size = (20*resources.displayMetrics.density).toInt()
                     val marker = TextView(this).apply {
                         text = "◆"
+                        textSize = 18f
                         gravity = Gravity.CENTER
                         setTextColor(android.graphics.Color.WHITE)
                         setShadowLayer(5f,0f,1f,android.graphics.Color.BLACK)

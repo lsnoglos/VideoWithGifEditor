@@ -7,7 +7,14 @@ import com.antoniopennino.thecut.commands.*
 import com.antoniopennino.thecut.models.id
 
 fun VideoEditingViewModel.updateMainVideoTrim(startMs: Long, endMs: Long) {
-    executeCommand(ReplaceUniqueOperationCommand(EditOperation.Trim(startMs, endMs), "Trim Video"))
+    executeCommand(MutateListCommand("Trim Video") { ops ->
+        val oldStart = ops.filterIsInstance<EditOperation.Trim>().lastOrNull()?.startMs ?: 0L
+        ops.filterNot { it is EditOperation.Trim }.map { op ->
+            if (op is EditOperation.SpeedMain && op.proxyUri != null) {
+                op.copy(proxyOffsetMs = (op.proxyOffsetMs + ((startMs-oldStart)/op.speed).toLong()).coerceAtLeast(0L))
+            } else op
+        } + EditOperation.Trim(startMs,endMs)
+    })
 }
 
 fun VideoEditingViewModel.updateMainVideoSpeed(speed: Float, proxyUri: Uri?) {
@@ -79,7 +86,10 @@ fun VideoEditingViewModel.updateMergeItemTrim(index: Int, startMs: Long, endMs: 
             val mergeOp = ops[mergeIdx] as EditOperation.Merge
             val items = mergeOp.items.toMutableList()
             if (index >= 0 && index < items.size) {
-                items[index] = items[index].copy(trimStartMs = startMs, trimEndMs = endMs)
+                val old = items[index]
+                val offset = if (old.proxyUri == null) 0L else
+                    (old.proxyOffsetMs + ((startMs-old.trimStartMs)/old.speed).toLong()).coerceAtLeast(0L)
+                items[index] = old.copy(trimStartMs = startMs, trimEndMs = endMs, proxyOffsetMs=offset)
             }
             val newOps = ops.toMutableList()
             newOps[mergeIdx] = mergeOp.copy(items = items)
@@ -273,7 +283,7 @@ fun VideoEditingViewModel.splitVideoSegment(index: Int, localSplitTimeMs: Long, 
             val proxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri ?: speedOp?.proxyUri
             
             val mergeIdx = newOps.indexOfFirst { it is EditOperation.Merge }
-            val newItem = EditOperation.MergeItem(sourceUri, sourceDuration, trimStartMs = localSplitTimeMs, trimEndMs = oldEndMs, speed = speed, isReversed = isReversed, isMirrored = isMirrored, maskConfig = maskConfig, proxyUri = proxyUri, proxyOffsetMs = if (proxyUri != null) ((localSplitTimeMs-currentTrim.startMs)/speed).toLong() else 0L)
+            val newItem = EditOperation.MergeItem(sourceUri, sourceDuration, trimStartMs = localSplitTimeMs, trimEndMs = oldEndMs, speed = speed, isReversed = isReversed, isMirrored = isMirrored, maskConfig = maskConfig, proxyUri = proxyUri, proxyOffsetMs = if (proxyUri != null) (speedOp?.proxyOffsetMs ?: 0L) + ((localSplitTimeMs-currentTrim.startMs)/speed).toLong() else 0L)
             if (mergeIdx != -1) {
                 val mergeOp = newOps[mergeIdx] as EditOperation.Merge
                 val items = mergeOp.items.toMutableList()
@@ -339,7 +349,7 @@ fun VideoEditingViewModel.deleteSequenceSegment(index: Int) {
                     
                     ops.add(0, EditOperation.Trim(promotedItem.trimStartMs, promotedItem.trimEndMs))
                     if (promotedItem.speed != 1.0f) {
-                        ops.add(EditOperation.SpeedMain(promotedItem.speed, promotedItem.proxyUri))
+                        ops.add(EditOperation.SpeedMain(promotedItem.speed, promotedItem.proxyUri, proxyOffsetMs=promotedItem.proxyOffsetMs))
                     }
                     if (promotedItem.isReversed) {
                         ops.add(EditOperation.ReverseMain(true, promotedItem.proxyUri))

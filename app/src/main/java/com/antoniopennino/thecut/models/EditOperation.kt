@@ -32,7 +32,8 @@ sealed class EditOperation : Serializable {
     data class SpeedMain(
         val speed: Float,
         val proxyUri: Uri? = null,
-        val id: String = System.nanoTime().toString()
+        val id: String = System.nanoTime().toString(),
+        val proxyOffsetMs: Long = 0L
     ) : EditOperation()
     
     /**

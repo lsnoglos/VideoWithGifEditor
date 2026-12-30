@@ -784,10 +784,15 @@ class VideoEditingViewModel : ViewModel() {
         var outputDuration: Double? = null
         val reverseOp = operations.filterIsInstance<EditOperation.ReverseMain>().lastOrNull()
         val speedOp = operations.filterIsInstance<EditOperation.SpeedMain>().lastOrNull()
-        // Export forward clips from their original time range. Only reverse
-        // proxies already contain the final playback timing.
-        val finalProxyUri = reverseOp?.takeIf { it.isReversed }?.proxyUri
+        // A rendered speed proxy is already timed. Use the same frames and in-point
+        // as the player, falling back to source timestamps after cache cleanup.
+        fun available(uri: Uri?) = uri != null && (uri.scheme != "file" ||
+            java.io.File(uri.path.orEmpty()).let { it.isFile && it.length() > 0 })
+        fun timed(item: EditOperation.MergeItem) =
+            (item.isReversed || item.speed != 1f) && available(item.proxyUri)
         val mainRate = speedOp?.speed ?: 1f
+        val finalProxyUri = if (reverseOp?.isReversed == true) reverseOp.proxyUri
+            else speedOp?.proxyUri?.takeIf { mainRate != 1f && available(it) }
         fun tempo(rate: Float): String {
             var remaining = rate
             val filters = mutableListOf<String>()
@@ -805,6 +810,8 @@ class VideoEditingViewModel : ViewModel() {
         
         if (finalProxyUri != null) {
             val proxyPath = resolveUriToPath(finalProxyUri) ?: finalProxyUri.toString()
+            val offset = speedOp?.proxyOffsetMs ?: 0L
+            if (offset > 0L) cmd.append(" -ss ${offset/1000.0}")
             val baseDuration = if (trimOp != null) (trimOp.endMs - trimOp.startMs) else 0L
             if (baseDuration > 0) {
                 val speed = speedOp?.speed ?: 1.0f
@@ -841,7 +848,7 @@ class VideoEditingViewModel : ViewModel() {
         val mergeVideoIndices = mutableListOf<Int>()
         if (mergeOp != null) {
             for (item in mergeOp.items) {
-                if (item.isReversed && item.proxyUri != null) {
+                if (timed(item) && item.proxyUri != null) {
                     val proxyPath = item.proxyUri.path ?: item.proxyUri.toString()
                     val duration = item.trimmedDurationMs / 1000.0
                     cmd.append(" -ss ${item.proxyOffsetMs / 1000.0} -t $duration -i \"$proxyPath\"")
@@ -1028,7 +1035,7 @@ class VideoEditingViewModel : ViewModel() {
                     if (finalProxyUri == null) mainRate else 1f
                 } else {
                     val clip = clips[i-1]
-                    if (clip.isReversed && clip.proxyUri != null) 1f else clip.speed
+                    if (timed(clip)) 1f else clip.speed
                 }
                 require(rate.isFinite() && rate > 0f)
                 val span = durationsArray[i]
@@ -1284,7 +1291,7 @@ class VideoEditingViewModel : ViewModel() {
                 for ((idx, pair) in audioInputIndices.withIndex()) {
                     val (inputIdx, audioOp) = pair
                     val trackLabel = "[a_bg_$idx]"
-                    val filters = mutableListOf<String>()
+                    val filters = mutableListOf("asetpts=N/SR/TB")
 
                     val internalStartSec = audioOp.internalStartMs / 1000.0
                     var internalEndSec = if (audioOp.internalEndMs > 0L) audioOp.internalEndMs / 1000.0 else Double.MAX_VALUE
@@ -1531,7 +1538,7 @@ class VideoEditingViewModel : ViewModel() {
             for ((idx, pair) in audioInputIndices.withIndex()) {
                 val (inputIdx, audioOp) = pair
                 val trackLabel = "[a$idx]"
-                val filters = mutableListOf<String>()
+                val filters = mutableListOf("asetpts=N/SR/TB")
 
                 val internalStartSec = audioOp.internalStartMs / 1000.0
                 var internalEndSec = if (audioOp.internalEndMs > 0L) audioOp.internalEndMs / 1000.0 else Double.MAX_VALUE
