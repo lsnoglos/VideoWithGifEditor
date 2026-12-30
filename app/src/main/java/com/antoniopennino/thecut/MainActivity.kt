@@ -294,6 +294,38 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         loadRecentProjects()
+        offerRecovery()
+    }
+
+    private var recoveryPrompt: androidx.appcompat.app.AlertDialog? = null
+
+    private fun offerRecovery() {
+        if (isFinishing || recoveryPrompt?.isShowing == true) return
+        val pending = android.util.AtomicFile(java.io.File(filesDir, "pending-edit.json"))
+        if (!pending.baseFile.exists()) return
+        val restored = java.io.File(filesDir, "resume-edit.nglv")
+        recoveryPrompt = MaterialAlertDialogBuilder(this)
+            .setTitle("Proyecto pendiente")
+            .setMessage("Hay una edición que quedó abierta. ¿Querés recuperar los últimos cambios?")
+            .setCancelable(false)
+            .setPositiveButton("Sí, recuperar") { _, _ ->
+                try {
+                    val json = org.json.JSONObject(String(pending.readFully())).getString("recipe")
+                    com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(json)
+                    restored.writeText(json)
+                    startActivity(Intent(this, ProjectImportActivity::class.java).apply {
+                        putExtra("PROJECT_URI", Uri.fromFile(restored))
+                    })
+                } catch (e: Exception) {
+                    Log.e("Recovery", "Error al recuperar el proyecto", e)
+                    android.widget.Toast.makeText(this, "No se pudo abrir la copia. Se conservó para reintentar.",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton("No, descartar copia") { _, _ ->
+                pending.delete()
+                restored.delete()
+            }.show()
     }
 
     private fun loadRecentProjects() {

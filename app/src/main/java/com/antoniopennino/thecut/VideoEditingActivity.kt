@@ -76,7 +76,6 @@ import com.antoniopennino.thecut.utils.ErrorCode
 
 import com.antoniopennino.thecut.viewmodels.*
 import com.antoniopennino.thecut.viewmodels.VideoEditingViewModel
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -397,7 +396,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (uri != null) writeNamedProject(uri,action)
     }
 
-    private fun writeNamedProject(uri: Uri, after: (() -> Unit)?) {
+    private fun writeNamedProject(uri: Uri, after: (() -> Unit)?, automatic: Boolean = false) {
         val project = viewModel.project.value ?: return
         if (writingProject) return
         writingProject = true
@@ -426,12 +425,21 @@ class VideoEditingActivity : AppCompatActivity() {
                     }
                 }
                 savedTarget = uri
+                failedTarget = null
+                if (automatic) {
+                    lastAutoWrite = project
+                    if (project === viewModel.project.value) viewModel.markProjectSaved()
+                    return@launch
+                }
                 if (project == viewModel.project.value) {
+                    clearCheckpoint()
+                    intent.putExtra("PROJECT_URI", uri)
                     viewModel.markProjectSaved()
                     Toast.makeText(this@VideoEditingActivity,"Proyecto guardado · $location",Toast.LENGTH_LONG).show()
                     after?.invoke()
                 } else Toast.makeText(this@VideoEditingActivity,"Copia guardada. Hay cambios posteriores.",Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
+                if (automatic) failedTarget = uri
                 Toast.makeText(this@VideoEditingActivity,"No se pudo guardar. Usá Guardar como.",Toast.LENGTH_LONG).show()
             } finally { writingProject = false }
         }
@@ -500,7 +508,7 @@ class VideoEditingActivity : AppCompatActivity() {
             })
             finish()
         }
-        if (!viewModel.hasUnsavedEdits.value) { open(); return }
+        if (!viewModel.hasUnsavedEdits.value) { if (lastAutoWrite != null) clearCheckpoint(); open(); return }
         MaterialAlertDialogBuilder(this).setTitle("¿Guardar antes de abrir otro proyecto?")
             .setPositiveButton("Guardar") { _, _ -> saveNamedProject(after=open) }
             .setNegativeButton("Descartar cambios") { _, _ -> discardRecovery(); open() }
@@ -528,15 +536,73 @@ class VideoEditingActivity : AppCompatActivity() {
             }.show()
     }
 
-    private fun discardRecovery() {
-        discardAutosave = true
-        viewModel.project.value?.let { project ->
-            val name = "Autoguardado_${project.createdAt}.nglv"
-            for (dir in listOf(storage.getProjectsDirectory(this),storage.getPublicProjectsDirectory())) {
-                val file = File(dir,name)
-                if (Uri.fromFile(file) != savedTarget) file.delete()
+    private val recoveryFile by lazy { android.util.AtomicFile(File(filesDir, "pending-edit.json")) }
+    private val restoredFile get() = File(filesDir, "resume-edit.nglv")
+    private var checkpointVersion = 0L
+    private var checkpointed: VideoProject? = null
+    private var lastAutoWrite: VideoProject? = null
+    private var failedTarget: Uri? = null
+
+    private fun pendingEdit(): VideoProject? {
+        if (discardAutosave || !::viewModel.isInitialized || preparingBatch ||
+            !viewModel.hasUnsavedEdits.value) return null
+        return viewModel.project.value
+    }
+
+    private fun checkpoint(project: VideoProject, target: Uri?, version: Long) {
+        try {
+            val recipe = com.antoniopennino.thecut.models.EditRecipe.fromVideoProject(project.sourceName, project)
+            val json = com.antoniopennino.thecut.utils.ProjectSerializer.serialize(recipe)
+            val bytes = org.json.JSONObject().put("recipe", json).put("target", target?.toString())
+                .toString().toByteArray()
+            synchronized(recoveryFile) {
+                if (version != checkpointVersion) return
+                val output = recoveryFile.startWrite()
+                try {
+                    output.write(bytes)
+                    recoveryFile.finishWrite(output)
+                    checkpointed = project
+                } catch (e: Exception) {
+                    recoveryFile.failWrite(output)
+                    throw e
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error al guardar la recuperación", e)
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) Toast.makeText(this,
+                    "No se pudo crear la copia de recuperación. Guardá el proyecto.", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private fun flushPendingEdit() {
+        val project = pendingEdit() ?: return
+        val version = synchronized(recoveryFile) {
+            if (checkpointed === project) return
+            checkpointVersion += 1L
+            checkpointVersion
+        }
+        checkpoint(project, savedTarget, version)
+    }
+
+    private fun clearCheckpoint() {
+        synchronized(recoveryFile) {
+            checkpointVersion++
+            checkpointed = null
+            recoveryFile.delete()
+        }
+        restoredFile.delete()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        savedTarget?.let { outState.putString("savedNglv", it.toString()) }
+    }
+
+    private fun discardRecovery() {
+        discardAutosave = true
+        clearCheckpoint()
     }
 
     private var activeFontSelectionCallback: ((com.antoniopennino.thecut.utils.FontItem) -> Unit)? = null
@@ -560,6 +626,13 @@ class VideoEditingActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null && recoveryFile.baseFile.exists()) {
+            startActivity(Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            finish()
+            return
+        }
+        savedInstanceState?.getString("savedNglv")?.let { intent.putExtra("PROJECT_URI", Uri.parse(it)) }
         setContentView(R.layout.activity_video_editing)
         photoSequencePreviewImageView = findViewById(R.id.photoSequencePreviewImageView)
         pixelsPerMs = 0.15f * resources.displayMetrics.density
@@ -595,17 +668,23 @@ class VideoEditingActivity : AppCompatActivity() {
             android.content.IntentFilter(com.antoniopennino.thecut.services.ProxyGenerationService.ACTION_PROXY_GENERATED)
         )
 
-        // Autosave an independent recovery copy after edits settle.
+        // Fixed cadence also covers continuous editing without waiting for an idle period.
         lifecycleScope.launch {
-            viewModel.project.collectLatest { project ->
-                kotlinx.coroutines.delay(1500L)
-                if (project != null && project.operations.isNotEmpty() && !discardAutosave &&
-                    ::tempInputFile.isInitialized && tempInputFile.exists()) {
-                    withContext(Dispatchers.IO) {
-                        com.antoniopennino.thecut.utils.ProjectStorageManager.saveProject(
-                            this@VideoEditingActivity, project, "Autoguardado_${project.createdAt}"
-                        )
-                    }
+            var nextSave = android.os.SystemClock.elapsedRealtime() + 15000L
+            while (true) {
+                kotlinx.coroutines.delay(3000L)
+                val project = pendingEdit() ?: continue
+                val target = savedTarget
+                val version = synchronized(recoveryFile) { checkpointVersion }
+                if (synchronized(recoveryFile) { checkpointed !== project }) {
+                    withContext(Dispatchers.IO) { checkpoint(project, target, version) }
+                }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (!isFinishing && target != null && target == savedTarget && target != failedTarget &&
+                    now >= nextSave && !writingProject && pendingEdit() === project &&
+                    synchronized(recoveryFile) { checkpointed === project } && lastAutoWrite !== project) {
+                    nextSave = now + 15000L
+                    writeNamedProject(target, null, automatic = true)
                 }
             }
         }
@@ -5798,8 +5877,15 @@ class VideoEditingActivity : AppCompatActivity() {
                         com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(reader)
                     }
                     val project = editRecipe.toVideoProject()
-                    if (documentName(projectUri).endsWith(".nglv",true)) savedTarget = projectUri
+                    val recovering = projectUri == Uri.fromFile(restoredFile)
+                    if (recovering) {
+                        savedTarget = runCatching {
+                            org.json.JSONObject(String(recoveryFile.readFully())).optString("target")
+                                .takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+                        }.getOrNull()
+                    } else if (documentName(projectUri).endsWith(".nglv",true)) savedTarget = projectUri
                     viewModel.loadProject(project)
+                    if (recovering) viewModel.markHasUnsavedEdits()
                     videoUri = project.sourceUri
                 }
             } catch (e: Exception) {
@@ -8439,15 +8525,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::player.isInitialized) {
             player.pause()
         }
-        if (!discardAutosave && ::viewModel.isInitialized) {
-            val project = viewModel.project.value
-            if (project != null && project.operations.isNotEmpty() &&
-                ::tempInputFile.isInitialized && tempInputFile.exists()) {
-                com.antoniopennino.thecut.utils.ProjectStorageManager.saveProject(
-                    this, project, "Autoguardado_${project.createdAt}"
-                )
-            }
-        }
+        flushPendingEdit()
         previewJob?.cancel()
     }
 
@@ -8478,7 +8556,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (::player.isInitialized) {
             player.release()
         }
-        ffmpegEngine.cleanup()
+        if (::ffmpegEngine.isInitialized) ffmpegEngine.cleanup()
     }
 
     private val colorsList = listOf(
@@ -8554,6 +8632,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun showQuitConfirmationDialog() {
         if (!viewModel.hasUnsavedEdits.value) {
+            if (lastAutoWrite != null) clearCheckpoint()
             finish()
             return
         }
