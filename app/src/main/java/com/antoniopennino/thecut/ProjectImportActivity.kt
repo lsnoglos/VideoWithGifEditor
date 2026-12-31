@@ -214,9 +214,24 @@ class ProjectImportActivity : AppCompatActivity() {
     private fun loadRecipe() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                contentResolver.openInputStream(projectUri!!)?.use { inputStream ->
-                    editRecipe = inputStream.bufferedReader().use { reader ->
-                        ProjectSerializer.deserialize(reader)
+                requireNotNull(contentResolver.openInputStream(requireNotNull(projectUri))).buffered().use { input ->
+                    input.mark(4)
+                    val portable = input.read() == 80 && input.read() == 75
+                    input.reset()
+                    if (portable) {
+                        withContext(Dispatchers.Main) {
+                            btnNext.isEnabled = false
+                            tvProjectStatus.text = "Recuperando archivos del proyecto…"
+                        }
+                        val local = PortableProject.unpack(this@ProjectImportActivity, input) { count, total ->
+                            runOnUiThread { tvOverallProgress.text = "Recuperando $count de $total" }
+                        }
+                        projectUri = local
+                        editRecipe = File(requireNotNull(local.path)).bufferedReader().use {
+                            ProjectSerializer.deserialize(it)
+                        }
+                    } else {
+                        editRecipe = input.bufferedReader().use { ProjectSerializer.deserialize(it) }
                     }
                 }
 

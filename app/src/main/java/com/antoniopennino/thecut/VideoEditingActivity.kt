@@ -464,6 +464,27 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun safeName(name: String) = name.trim().removeSuffix(".nglv")
         .replace(Regex("[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ _-]"),"_").take(90).ifBlank { "Proyecto" } + ".nglv"
 
+    private val backupLauncher = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val project = viewModel.project.value
+        if (uri != null && project != null) lifecycleScope.launch {
+            val dialog = MaterialAlertDialogBuilder(this@VideoEditingActivity)
+                .setMessage("Copiando proyecto, medios y ajustes…").setCancelable(false).show()
+            try {
+                withContext(Dispatchers.IO) {
+                    val recipe = com.antoniopennino.thecut.models.EditRecipe.fromVideoProject(project.sourceName,project)
+                    PortableProject.save(this@VideoEditingActivity,uri,
+                        com.antoniopennino.thecut.utils.ProjectSerializer.serialize(recipe))
+                }
+                Toast.makeText(this@VideoEditingActivity,"Copia portátil guardada con los medios",Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Log.e(TAG,"Error al crear copia portátil",e)
+                Toast.makeText(this@VideoEditingActivity,"No se completó la copia. Revisá los archivos y el espacio libre.",Toast.LENGTH_LONG).show()
+            } finally { dialog.dismiss() }
+        }
+    }
+
     private val openNamedProject = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) switchProject(uri) }
@@ -475,8 +496,11 @@ class VideoEditingActivity : AppCompatActivity() {
             return
         }
         val valid = runCatching {
-            contentResolver.openInputStream(uri)?.bufferedReader()?.use {
-                com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(it)
+            contentResolver.openInputStream(uri)?.buffered()?.use {
+                it.mark(4)
+                val portable = it.read() == 80 && it.read() == 75
+                it.reset()
+                if (portable) true else com.antoniopennino.thecut.utils.ProjectSerializer.deserialize(it.bufferedReader())
             }
         }.getOrNull()
         if (valid == null) {
@@ -503,7 +527,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun projectMenu() {
         if (::player.isInitialized) player.pause()
         MaterialAlertDialogBuilder(this).setTitle("Proyecto")
-            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…")) { _, choice ->
+            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…","Copia portátil con medios…")) { _, choice ->
                 when (choice) {
                     0 -> showQuitConfirmationDialog()
                     1 -> {
@@ -517,6 +541,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     2 -> saveNamedProject()
                     3 -> saveNamedProject(true)
                     4 -> showQualitySettingsDialog()
+                    5 -> backupLauncher.launch("Noel_${System.currentTimeMillis()}_portatil.nglv")
                 }
             }.show()
     }
