@@ -1,6 +1,7 @@
 package com.antoniopennino.thecut
 
 import android.content.Intent
+import com.antoniopennino.thecut.services.FFmpegRenderEngine
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -87,6 +88,284 @@ class ProjectImportActivity : AppCompatActivity() {
         val requiredDurationMs: Long = 0L
     )
 
+    private lateinit var searchFiles: android.widget.Button
+    private val chosenBatch = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        if (it.isNotEmpty()) scanBatch(it.distinct())
+    }
+
+    private fun chooseBatch() = chosenBatch.launch(arrayOf("image/*","video/*","audio/*"))
+
+    private data class Source(val uri: Uri, val name: String, val date: Long,
+        val kind: String, val duration: Long, val thumb: Bitmap?)
+    private data class Slot(val dep: MediaDependency, val kind: String, val duration: Long)
+
+    private fun missingSlots(): List<Slot> {
+        val ops = editRecipe?.operations ?: return emptyList()
+        val clips = ops.filterIsInstance<EditOperation.Merge>().flatMap { it.items }
+        val sounds = ops.filterIsInstance<EditOperation.AddBackgroundAudio>()
+        return dependencies.filterNot { it.isFound }.distinctBy { it.originalUri }.map { d ->
+            val uri = d.originalUri
+            val name = uri.lastPathSegment.orEmpty().lowercase()
+            val item = clips.firstOrNull { it.uri == uri }
+            val sound = sounds.firstOrNull { it.audioUri == uri }
+            val kind = when {
+                sound != null -> "Audio"
+                name.startsWith("gif_") || name.endsWith(".gif") -> "GIF"
+                item?.isImage == true || name.substringAfterLast('.') in listOf("jpg","jpeg","png","webp") -> "Imagen"
+                else -> "Video"
+            }
+            val duration = if (kind == "Imagen") 0L else sound?.originalDurationMs ?: item?.durationMs ?: 0L
+            Slot(d,kind,duration)
+        }
+    }
+
+    private fun downloads(): List<Uri> {
+        if (android.os.Build.VERSION.SDK_INT < 29) return emptyList()
+        val collection = android.provider.MediaStore.Files.getContentUri("external")
+        val files = mutableListOf<Uri>()
+        runCatching {
+            contentResolver.query(collection,arrayOf("_id"),
+                "relative_path LIKE ? AND (mime_type LIKE ? OR mime_type LIKE ? OR mime_type LIKE ?)",
+                arrayOf("Download/%","image/%","audio/%","video/%"),"date_modified ASC")?.use { cursor ->
+                while (cursor.moveToNext()) files.add(android.content.ContentUris.withAppendedId(collection,cursor.getLong(0)))
+            }
+        }
+        return files
+    }
+
+    private fun inspectMedia(uri: Uri, kinds: Set<String>): Source? {
+        var name = uri.lastPathSegment.orEmpty()
+        var date = 0L
+        contentResolver.query(uri,null,null,null,null)?.use { c ->
+            if (c.moveToFirst()) {
+                val n = c.getColumnIndex("_display_name")
+                if (n >= 0) name = c.getString(n) ?: name
+                for (key in listOf("last_modified","date_modified","date_added")) {
+                    val i = c.getColumnIndex(key)
+                    if (i >= 0 && c.getLong(i) > 0L) {
+                        date = c.getLong(i) * (if (key == "last_modified") 1L else 1000L)
+                        break
+                    }
+                }
+            }
+        }
+        val mime = contentResolver.getType(uri).orEmpty()
+        val kind = when {
+            name.endsWith(".gif",true) || mime == "image/gif" -> "GIF"
+            mime.startsWith("audio/") -> "Audio"
+            mime.startsWith("image/") -> "Imagen"
+            mime.startsWith("video/") -> "Video"
+            else -> return null
+        }
+        if (kind !in kinds) return null
+        val duration = when (kind) {
+            "GIF" -> contentResolver.openInputStream(uri)?.use { android.graphics.Movie.decodeStream(it)?.duration()?.toLong() } ?: 0L
+            "Imagen" -> 0L
+            else -> getMediaDurationMs(uri)
+        }
+        if (duration <= 0 && kind != "Imagen") return null
+        val thumb = runCatching {
+            if (kind == "Audio") null else if (android.os.Build.VERSION.SDK_INT >= 29)
+                contentResolver.loadThumbnail(uri,android.util.Size(120,90),null) else null
+        }.getOrNull() ?: if (kind == "GIF" || kind == "Imagen") {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,opts) }
+        } else null
+        return Source(uri,name,date,kind,duration,thumb)
+    }
+
+    private fun scanBatch(files: List<Uri>? = null, only: Uri? = null) {
+        val slots = missingSlots().filter { only == null || it.dep.originalUri == only }
+        val kinds = slots.map { it.kind }.toSet()
+        val busy = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setMessage("Buscando en Descargas…").setCancelable(false).show()
+        lifecycleScope.launch {
+            val candidates = withContext(Dispatchers.IO) {
+                val all = files ?: downloads()
+                all.mapIndexedNotNull { i, uri ->
+                    if (i % 5 == 0) runOnUiThread { busy.setMessage("Revisando archivo ${i+1} de ${all.size}…") }
+                    runCatching { inspectMedia(uri,kinds) }.getOrNull()
+                }.sortedWith(compareBy<Source> { if (it.date == 0L) Long.MAX_VALUE else it.date }.thenBy { it.name })
+            }
+            busy.dismiss()
+            val groups = slots.groupBy { it.kind to it.duration }
+            val matches = groups.mapValues { mutableListOf<Source>() }
+            for (file in candidates) {
+                val key = groups.keys.filter { it.first == file.kind &&
+                    (it.second == 0L || kotlin.math.abs(it.second-file.duration) <= 250L) }
+                    .minByOrNull { if (it.second == 0L) Long.MAX_VALUE else kotlin.math.abs(it.second-file.duration) }
+                if (key != null) matches.getValue(key).add(file)
+            }
+            if (matches.values.all { it.isEmpty() }) {
+                com.google.android.material.dialog.MaterialAlertDialogBuilder(this@ProjectImportActivity)
+                    .setMessage("No encontré coincidencias accesibles. Seleccioná juntos los GIF, videos o audios en Descargas para autorizar su lectura.")
+                    .setPositiveButton("Seleccionar en bloque") { _, _ -> chooseBatch() }
+                    .setNegativeButton("Cancelar",null).show()
+            } else reviewMatches(groups,matches)
+        }
+    }
+
+    private fun reviewMatches(groups: Map<Pair<String,Long>,List<Slot>>,
+                              matches: Map<Pair<String,Long>,MutableList<Source>>) {
+        val ctx = this
+        val dp = resources.displayMetrics.density
+        val content = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding((16*dp).toInt(),0,(16*dp).toInt(),0)
+        }
+        val scroll = android.widget.ScrollView(ctx).apply { addView(content) }
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx)
+            .setTitle("Revisar coincidencias").setView(scroll)
+            .setPositiveButton("Recuperar",null)
+            .setNeutralButton("Elegir archivos") { _, _ -> chooseBatch() }
+            .setNegativeButton("Cancelar",null).show()
+        val applyButton = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        val links = linkedMapOf<Uri,Source>()
+        fun draw() {
+            links.clear()
+            content.removeAllViews()
+            fun label(message: String) = content.addView(TextView(ctx).apply {
+                text = message
+                setPadding(0,(10*dp).toInt(),0,(6*dp).toInt())
+            })
+            label("Orden por fecha de modificación. Revisá antes de recuperar. × excluye sin borrar, + reutiliza y ↑ cambia el orden. Solo se aplican grupos completos.")
+            var extra = false
+            for ((key,slots) in groups) {
+                val list = matches.getValue(key)
+                val duration = if (key.second == 0L) "" else formatDuration(key.second)
+                val diff = list.size - slots.size
+                if (diff > 0) extra = true
+                val status = when {
+                    diff > 0 -> "Excluí $diff"
+                    diff < 0 -> "Faltan ${-diff}"
+                    else -> "Listo"
+                }
+                label("${key.first} $duration · ${list.size} de ${slots.size} · $status")
+                list.forEachIndexed { index, file ->
+                    if (diff == 0) links[slots[index].dep.originalUri] = file
+                    val row = android.widget.LinearLayout(ctx).apply { gravity = android.view.Gravity.CENTER_VERTICAL }
+                    content.addView(row)
+                    val side = (40*dp).toInt()
+                    file.thumb?.let { b -> row.addView(ImageView(ctx).apply { setImageBitmap(b) },side,side) }
+                    val date = if (file.date == 0L) "Sin fecha" else java.text.SimpleDateFormat("dd/MM HH:mm:ss",java.util.Locale.getDefault()).format(java.util.Date(file.date))
+                    row.addView(TextView(ctx).apply { text = "${index+1}. ${file.name}\n$date"; textSize = 12f },
+                        android.widget.LinearLayout.LayoutParams(0,-2,1f))
+                    fun action(symbol: String, click: () -> Unit) {
+                        row.addView(android.widget.Button(ctx).apply {
+                            text = symbol
+                            setPadding(0,0,0,0)
+                            setOnClickListener { click(); draw() }
+                        },side,side)
+                    }
+                    if (index > 0) action("↑") { java.util.Collections.swap(list,index,index-1) }
+                    if (diff < 0) action("+") { list.add(index+1,file) }
+                    action("×") { list.removeAt(index) }
+                }
+            }
+            applyButton.isEnabled = !extra && links.isNotEmpty()
+            applyButton.text = "Recuperar (${links.size})"
+        }
+        draw()
+        applyButton.setOnClickListener { dialog.dismiss(); importMatches(links) }
+    }
+
+    private var batchRecovered = false
+
+    private fun importMatches(links: Map<Uri,Source>) {
+        val recipe = editRecipe ?: return
+        val busy = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setMessage("Preparando archivos…").setCancelable(false).show()
+        lifecycleScope.launch {
+            val folder = File(filesDir,"nglv_media/relink_${java.util.UUID.randomUUID()}")
+            val engine = FFmpegRenderEngine(this@ProjectImportActivity)
+            try {
+                val replacements = mutableMapOf<Uri,Uri>()
+                val updated = withContext(Dispatchers.IO) {
+                    check(folder.mkdirs())
+                    fun output(prefix: String, ext: String = "mp4") = File(folder,"${prefix}_${java.util.UUID.randomUUID()}.$ext")
+                    fun report(message: String) = runOnUiThread { busy.setMessage(message) }
+                    val copied = mutableMapOf<Uri,Uri>()
+                    for ((original,source) in links) {
+                        val cached = copied[source.uri]
+                        if (cached != null) {
+                            replacements[original] = cached
+                            continue
+                        }
+                        val title = "${replacements.size+1} de ${links.size} · ${source.name}"
+                        report(title)
+                        val ext = source.name.substringAfterLast('.',"bin").takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) } ?: "bin"
+                        val file = if (source.kind == "GIF") {
+                            val target = output("gif")
+                            val result = engine.generateVideoFromGif(source.uri,source.duration,target.absolutePath) {
+                                percent -> report("$title\n$percent%")
+                            }
+                            check(result is FFmpegRenderEngine.RenderResult.Success)
+                            target
+                        } else {
+                            val target = output("media",ext)
+                            requireNotNull(contentResolver.openInputStream(source.uri)).use { from ->
+                                target.outputStream().use { to -> check(from.copyTo(to) > 0L) }
+                            }
+                            target
+                        }
+                        check(file.length() > 0L)
+                        copied[source.uri] = Uri.fromFile(file)
+                        replacements[original] = Uri.fromFile(file)
+                    }
+                    suspend fun rebuild(uri: Uri, start: Long, end: Long, rate: Float, reverse: Boolean): Uri {
+                        require(rate in 0.05f..100f && end > start)
+                        report("Restaurando velocidad y cortes…")
+                        var path = requireNotNull(uri.path)
+                        if (rate != 1f) {
+                            val dest = output("proxy_speed")
+                            check(engine.generateSpeedProxy(path,start,end,rate,dest.absolutePath) is FFmpegRenderEngine.RenderResult.Success)
+                            path = dest.absolutePath
+                        }
+                        if (reverse) {
+                            val dest = output("proxy_reverse")
+                            val from = if (rate == 1f) start else 0L
+                            check(engine.reverseVideo(path,from,from+((end-start)/rate).toLong(),dest.absolutePath) is FFmpegRenderEngine.RenderResult.Success)
+                            path = dest.absolutePath
+                        }
+                        return Uri.fromFile(File(path))
+                    }
+                    val main = replacements[recipe.sourceUri]
+                    val trim = recipe.operations.filterIsInstance<EditOperation.Trim>().lastOrNull()
+                    val rate = recipe.operations.filterIsInstance<EditOperation.SpeedMain>().lastOrNull()?.speed ?: 1f
+                    val ops = recipe.operations.map { op ->
+                        when {
+                            op is EditOperation.Merge -> op.copy(items = op.items.map { item ->
+                                val local = replacements[item.uri]
+                                if (local == null) item else {
+                                    val proxy = if (item.speed != 1f || item.isReversed)
+                                        rebuild(local,item.trimStartMs,item.trimEndMs,item.speed,item.isReversed) else null
+                                    item.copy(proxyUri=proxy,proxyOffsetMs=0L,scrubProxyUri=null)
+                                }
+                            })
+                            main != null && op is EditOperation.SpeedMain && op.speed != 1f ->
+                                op.copy(proxyUri=rebuild(main,trim?.startMs ?: 0L,trim?.endMs ?: getMediaDurationMs(main),op.speed,false),proxyOffsetMs=0L)
+                            main != null && op is EditOperation.ReverseMain && op.isReversed ->
+                                op.copy(proxyUri=rebuild(main,trim?.startMs ?: 0L,trim?.endMs ?: getMediaDurationMs(main),rate,true))
+                            else -> op
+                        }
+                    }
+                    recipe.copy(operations=ops)
+                }
+                editRecipe = updated
+                batchRecovered = true
+                dependencies.forEach { dep ->
+                    replacements[dep.originalUri]?.let { dep.currentUri = it; dep.isFound = true }
+                }
+                updateUi()
+                if (dependencies.all { it.isFound }) loadProject()
+            } catch (e: Exception) {
+                Log.e(TAG,"No se pudo recuperar el lote",e)
+                if (editRecipe === recipe) folder.deleteRecursively()
+                Toast.makeText(this@ProjectImportActivity,"Falló la recuperación. El original sigue intacto.",Toast.LENGTH_LONG).show()
+            } finally { busy.dismiss() }
+        }
+    }
+
     private fun handleSelectedUri(uri: Uri) {
         try {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -98,6 +377,12 @@ class ProjectImportActivity : AppCompatActivity() {
         if (depId != null) {
             val dep = dependencies.find { it.id == depId }
             if (dep != null) {
+                if (dep.originalUri.lastPathSegment?.startsWith("gif_") == true &&
+                    contentResolver.getType(uri) == "image/gif") {
+                    currentReplacingDependencyId = null
+                    scanBatch(listOf(uri), dep.originalUri)
+                    return
+                }
                 val uploadedDurationMs = getMediaDurationMs(uri)
                 val requiredDurationMs = dep.requiredDurationMs
 
@@ -161,6 +446,13 @@ class ProjectImportActivity : AppCompatActivity() {
         tvProjectDuration = findViewById(R.id.tvProjectDuration)
         tvProjectClipsCount = findViewById(R.id.tvProjectClipsCount)
         tvProjectStatus = findViewById(R.id.tvProjectStatus)
+        searchFiles = android.widget.Button(this).apply {
+            text = "Buscar archivos automáticamente"
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener { scanBatch() }
+        }
+        (tvProjectStatus.parent as ViewGroup).addView(searchFiles,ViewGroup.LayoutParams(-1,-2))
 
         // Main section
         tvOverallProgress = findViewById(R.id.tvOverallProgress)
@@ -455,6 +747,7 @@ class ProjectImportActivity : AppCompatActivity() {
 
     private fun updateUi() {
         val missing = dependencies.filterNot { it.isFound }.distinctBy { it.originalUri }
+        searchFiles.visibility = if (missing.isEmpty()) View.GONE else View.VISIBLE
         setupRecyclerViews(missing)
         val totalCount = dependencies.distinctBy { it.originalUri }.size
         val foundTotal = totalCount - missing.size
@@ -472,7 +765,7 @@ class ProjectImportActivity : AppCompatActivity() {
             btnNext.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.colorPrimary))
         } else {
             tvOverallProgress.setTextColor(ContextCompat.getColor(this, R.color.colorPrimary))
-            tvProjectStatus.text = getString(R.string.str_files_missing, missingCount)
+            tvProjectStatus.text = "Faltan $missingCount archivos. Buscá en Descargas o seleccioná los originales juntos."
             tvProjectStatus.setTextColor(ContextCompat.getColor(this, R.color.colorPrimary))
             
             btnNext.isEnabled = false
@@ -547,7 +840,21 @@ class ProjectImportActivity : AppCompatActivity() {
                 lastModifiedAt = System.currentTimeMillis()
             )
 
-            if (newSourceUri != recipe.sourceUri || newOps != recipe.operations) try {
+            if (batchRecovered) {
+                try {
+                    val dir = com.antoniopennino.thecut.utils.ProjectStorageManager.getProjectsDirectory(this@ProjectImportActivity)
+                    val file = File(dir,"Recuperado_${System.currentTimeMillis()}.nglv")
+                    val tmp = File.createTempFile("relink",".tmp",dir)
+                    tmp.writeText(ProjectSerializer.serialize(updatedRecipe))
+                    check(tmp.renameTo(file))
+                    projectUri = Uri.fromFile(file)
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@ProjectImportActivity,"No se pudo guardar la copia recuperada",Toast.LENGTH_LONG).show()
+                    }
+                    return@launch
+                }
+            } else if (newSourceUri != recipe.sourceUri || newOps != recipe.operations) try {
                 val json = ProjectSerializer.serialize(updatedRecipe)
                 if (json.isNotBlank() && json.startsWith("{")) {
                     val tempFile = File.createTempFile("project_save_", ".tmp", cacheDir)
