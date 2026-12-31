@@ -921,6 +921,56 @@ class VideoEditingViewModel : ViewModel() {
             }
         }
 
+        val style = operations.filterIsInstance<EditOperation.Adjust>().lastOrNull { it.finishStyle != null }?.finishStyle
+        val logo = style?.logo?.takeIf { style?.enabled == true && !_exportAudioOnly.value }
+        val logoIndex = inputIndex
+        if (logo != null) {
+            val path = resolveUriToPath(logo) ?: return null
+            if (!java.io.File(path).isFile) return null
+            cmd.append(" -loop 1 -framerate ${_exportFps.value} -i \"$path\"")
+        }
+
+        fun finishVideo(parts: MutableList<String>, source: String, duration: Double): String {
+            val fx = style ?: return source
+            if (_exportAudioOnly.value) return source
+            var current = source
+            if (logo != null) {
+                val t = "(t/${fx.period.coerceAtLeast(1)})"
+                val spin = fx.mode == 2
+                val rotate = if (spin) ",rotate='2*PI*$t':ow='hypot(iw,ih)':oh='hypot(iw,ih)':c=none" else ""
+                val edge = "min(iw,ih)*${fx.size/100.0}"
+                parts.add("[$logoIndex:v]format=rgba[markin]")
+                parts.add("[markin]${current}scale2ref=w='$edge*min(1,main_a)':h='$edge/max(1,main_a)'[smallmark][basevideo]")
+                parts.add("[smallmark]format=rgba,colorchannelmixer=aa=${fx.opacity/100.0}$rotate[mark]")
+                fun axis(value: Int, horizontal: Boolean): String {
+                    val freq = if (horizontal) 2.37 else 4.19
+                    fun point(n: String) = "(0.5+0.47*sin($freq*($n+1)))"
+                    val a = point("floor($t)")
+                    val b = point("floor($t)+1")
+                    return when (fx.mode) {
+                        1 -> "($a+($b-$a)*mod($t,1))"
+                        2 -> if (horizontal) "(1-mod($t,1))" else (value/100.0).toString()
+                        4 -> a
+                        else -> (value/100.0).toString()
+                    }
+                }
+                val gate = if (fx.mode == 3) ":enable='lt(mod($t,1),0.4)'" else ""
+                parts.add("[basevideo][mark]overlay=x='(W-w)*${axis(fx.x,true)}':y='(H-h)*${axis(fx.y,false)}':shortest=1$gate[branded]")
+                current = "[branded]"
+            }
+            if (duration > 0 && fx.fadeIn > 0) {
+                parts.add("${current}fade=t=in:st=0:d=${minOf(duration,fx.fadeIn/10.0)}[fadein]")
+                current = "[fadein]"
+            }
+            if (duration > 0 && fx.fadeOut > 0) {
+                val d = minOf(duration,fx.fadeOut/10.0)
+                val start = (duration-d-1.0/_exportFps.value.coerceAtLeast(1)).coerceAtLeast(0.0)
+                parts.add("${current}fade=t=out:st=$start:d=$d[fadeout]")
+                current = "[fadeout]"
+            }
+            return current
+        }
+
         // ── MERGE PATH ────────────────────────────────────────────────────────
         if (mergeOp != null || mainRate != 1f ||
             operations.filterIsInstance<EditOperation.Adjust>().any { !it.framing?.points.isNullOrEmpty() }) {
@@ -1280,7 +1330,9 @@ class VideoEditingViewModel : ViewModel() {
             filterParts.addAll(sourceVideoStages)
             val finalVideoLabel = "[fmtv]"
             val padTail = if (tailSeconds > 0.001) "tpad=stop_mode=add:color=black:stop_duration=$tailSeconds," else ""
-            filterParts.add("${tempVideoLabel}${padTail}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p$finalVideoLabel")
+            filterParts.add("${tempVideoLabel}${padTail}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p[prestyle]")
+            val finished = finishVideo(filterParts, "[prestyle]", maxOf(accumulatedDuration,latestAudioEndSec))
+            filterParts.add("${finished}format=yuv420p$finalVideoLabel")
 
             if (audioMuted) {
                 filterParts.add("${currentAudioLabel}anullsink")
@@ -1640,7 +1692,7 @@ class VideoEditingViewModel : ViewModel() {
         }
 
         // ── Assemble the command ──
-        val hasVideoFilters = videoStages.isNotEmpty() || prepFilters.isNotEmpty() || tailSeconds > 0.001
+        val hasVideoFilters = style != null || videoStages.isNotEmpty() || prepFilters.isNotEmpty() || tailSeconds > 0.001
         val hasAudioFilters = finalAudioLabel != null
 
         if (hasVideoFilters || hasAudioFilters) {
@@ -1648,7 +1700,9 @@ class VideoEditingViewModel : ViewModel() {
             if (hasVideoFilters) {
                 val fmtLabel = "[fmtv]"
                 filterComplexParts.add("${finalVideoLabel}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p${fmtLabel}")
-                mappedVideoLabel = fmtLabel
+                val finished = finishVideo(filterComplexParts, fmtLabel, maxOf(videoDurationSec,latestAudioEndSec))
+                    filterComplexParts.add("${finished}format=yuv420p[finished]")
+                    mappedVideoLabel = "[finished]"
             }
             
             if (_exportAudioOnly.value && hasVideoFilters) {

@@ -30,7 +30,7 @@ class FrameAdapter(
             height = ViewGroup.LayoutParams.MATCH_PARENT
         }
 
-        if (position < frameBitmaps.size) {
+        if (position < frameBitmaps.size && !frameBitmaps[position].isRecycled) {
             holder.imageView.setImageBitmap(frameBitmaps[position])
             holder.imageView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         } else {

@@ -66,6 +66,7 @@ import com.antoniopennino.thecut.customviews.DraggableTextOverlayView
 import com.antoniopennino.thecut.customviews.DraggableImageOverlayView
 import com.antoniopennino.thecut.customviews.ImageOverlayView
 import com.antoniopennino.thecut.models.EditOperation
+import com.antoniopennino.thecut.models.FinishStyle
 import com.antoniopennino.thecut.models.ClipFrame
 import com.antoniopennino.thecut.models.VideoProject
 import com.antoniopennino.thecut.models.TextPosition
@@ -202,26 +203,10 @@ class VideoEditingActivity : AppCompatActivity() {
     
     private val thumbnailLocks = Array(16) { kotlinx.coroutines.sync.Mutex() }
     private val frameExtractionSemaphore = kotlinx.coroutines.sync.Semaphore(2)
-    private val frameCache = object : android.util.LruCache<Uri, List<Bitmap>>(15) {
-        override fun entryRemoved(evicted: Boolean, key: Uri?, oldValue: List<Bitmap>?, newValue: List<Bitmap>?) {
-            super.entryRemoved(evicted, key, oldValue, newValue)
-            if (evicted && oldValue != null) {
-                for (bmp in oldValue) {
-                    if (!bmp.isRecycled) bmp.recycle()
-                }
-            }
-        }
-    }
+    // Thumbnails are shared with ImageViews beyond their time in the cache.
+    private val frameCache = android.util.LruCache<Uri, List<Bitmap>>(15)
+    private fun clearFrameCache() = frameCache.evictAll()
 
-    private fun clearFrameCache() {
-        val snapshot = frameCache.snapshot()
-        frameCache.evictAll()
-        for (list in snapshot.values) {
-            for (bmp in list) {
-                if (!bmp.isRecycled) bmp.recycle()
-            }
-        }
-    }
     
     private val exportReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -2788,6 +2773,8 @@ class VideoEditingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             viewModel.project.collect { project ->
                 if (project != null) {
+                    updateStyle(project.operations.filterIsInstance<EditOperation.Adjust>()
+                        .lastOrNull { it.finishStyle != null }?.finishStyle ?: FinishStyle())
                     Log.d(TAG, "Project updated with ${project.getOperationCount()} operations")
 
                     if (project.sourceUri.scheme == "file") {
@@ -2897,6 +2884,166 @@ class VideoEditingActivity : AppCompatActivity() {
         trimStartMs + (local.coerceIn(0L,trimmedDurationMs)*speed).toLong()
     private fun EditOperation.MergeItem.frameTolerance() = (50*speed).toLong().coerceAtLeast(1L)
 
+    private var style = FinishStyle()
+    private var draftStyle: FinishStyle? = null
+    private var logoBitmap: Bitmap? = null
+    private var logoJob: Job? = null
+    private var styleOverlay: View? = null
+    private var styleTime = 0L
+    private var styleEnd = 0L
+    private val logoPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    private fun updateStyle(next: FinishStyle) {
+        if (next.logo != style.logo) {
+            logoJob?.cancel()
+            logoBitmap = null
+            next.logo?.let { uri ->
+                logoJob = lifecycleScope.launch {
+                    logoBitmap = withContext(Dispatchers.IO) {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(uri.path, opts)
+                        opts.inJustDecodeBounds = false
+                        opts.inSampleSize = 1
+                        while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 1024) opts.inSampleSize *= 2
+                        BitmapFactory.decodeFile(uri.path, opts)
+                    }
+                    styleOverlay?.invalidate()
+                }
+            }
+        }
+        style = next
+        styleOverlay?.invalidate()
+    }
+
+    private fun paintFinish(canvas: android.graphics.Canvas, w: Float, h: Float) {
+        val fx = style
+        val bmp = logoBitmap
+        if (fx.enabled && bmp != null && !bmp.isRecycled) {
+            val t = styleTime / (1000.0 * fx.period.coerceAtLeast(1))
+            val step = kotlin.math.floor(t)
+            val phase = t - step
+            fun axis(value: Int, horizontal: Boolean): Float {
+                val freq = if (horizontal) 2.37 else 4.19
+                fun point(n: Double) = 0.5 + 0.47 * kotlin.math.sin(freq * (n + 1))
+                return when (fx.mode) {
+                    1 -> point(step) + (point(step+1) - point(step)) * phase
+                    2 -> if (horizontal) 1.0 - phase else value/100.0
+                    4 -> point(step)
+                    else -> value/100.0
+                }.toFloat()
+            }
+            if (fx.mode != 3 || phase < 0.4) {
+                val factor = minOf(w,h) * fx.size / 100f / maxOf(bmp.width,bmp.height)
+                val bw = bmp.width * factor
+                val bh = bmp.height * factor
+                val span = kotlin.math.sqrt(bw*bw + bh*bh)
+                val rw = if (fx.mode == 2) span else bw
+                val rh = if (fx.mode == 2) span else bh
+                canvas.save()
+                canvas.translate((w-rw)*axis(fx.x,true)+rw/2, (h-rh)*axis(fx.y,false)+rh/2)
+                if (fx.mode == 2) canvas.rotate((phase*360).toFloat())
+                logoPaint.alpha = fx.opacity * 255 / 100
+                canvas.drawBitmap(bmp, null, android.graphics.RectF(-bw/2,-bh/2,bw/2,bh/2),logoPaint)
+                canvas.restore()
+            }
+        }
+        if (styleEnd <= 0L) return
+        fun light(ms: Long, amount: Int) = if (amount <= 0) 1f else
+            (ms.toFloat()/minOf(styleEnd,amount*100L)).coerceIn(0f,1f)
+        val alpha = 1f - light(styleTime,fx.fadeIn)*light(styleEnd-styleTime,fx.fadeOut)
+        if (alpha > 0f) canvas.drawColor(Color.argb((alpha*255).toInt(),0,0,0))
+    }
+
+    private val pickLogo = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        val old = draftStyle ?: style
+        lifecycleScope.launch {
+            val file = withContext(Dispatchers.IO) {
+                uri?.let { copyContentUriToTempFile(it,"marca",".png") }?.takeIf {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(it.path,opts)
+                    opts.outWidth > 0 && opts.outMimeType in listOf("image/png","image/jpeg","image/webp")
+                }
+            }
+            if (uri != null && file == null) Toast.makeText(this@VideoEditingActivity,"Elegí un PNG, JPG o WebP",Toast.LENGTH_LONG).show()
+            showFinishSettings(if (file == null) old else old.copy(logo=Uri.fromFile(file),enabled=true))
+        }
+    }
+
+    private fun showFinishSettings(initial: FinishStyle = style) {
+        if (::player.isInitialized) player.pause()
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20.dpToPx(), 8.dpToPx(), 20.dpToPx(), 8.dpToPx())
+        }
+        fun label(title: String) = TextView(this).apply {
+            text = title
+            setPadding(0,10.dpToPx(),0,0)
+            panel.addView(this)
+        }
+        val choose = Button(this).apply {
+            text = if (initial.logo == null) "Elegir imagen · PNG recomendado" else "Cambiar imagen"
+            panel.addView(this)
+        }
+        val enabled = android.widget.CheckBox(this).apply {
+            text = "Mostrar marca de agua"
+            isChecked = initial.enabled
+            isEnabled = initial.logo != null
+            panel.addView(this)
+        }
+        val modes = listOf("Fija", "Movimiento aleatorio", "Giro de derecha a izquierda", "Aparecer por intervalos", "Cambiar de lugar por intervalos")
+        val mode = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@VideoEditingActivity,android.R.layout.simple_spinner_dropdown_item,modes)
+            setSelection(initial.mode)
+            panel.addView(this)
+        }
+        fun slider(name: String, low: Int, high: Int, initialValue: Int, unit: String = "%"): SeekBar {
+            val title = label(name)
+            val bar = SeekBar(this)
+            bar.min = low
+            bar.max = high
+            bar.progress = initialValue
+            fun refresh() {
+                val value = if (unit == " s" && low == 0) (bar.progress/10.0).toString() else bar.progress.toString()
+                title.text = "$name  ·  $value$unit"
+            }
+            refresh()
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar?, p: Int, user: Boolean) = refresh()
+                override fun onStartTrackingTouch(b: SeekBar?) {}
+                override fun onStopTrackingTouch(b: SeekBar?) {}
+            })
+            panel.addView(bar)
+            return bar
+        }
+        val x = slider("Horizontal",0,100,initial.x)
+        val y = slider("Vertical",0,100,initial.y)
+        val size = slider("Tamaño",5,60,initial.size)
+        val opacity = slider("Opacidad",0,100,initial.opacity)
+        val period = slider("Intervalo",1,60,initial.period," s")
+        label("Fundido de video · 0 desactiva el efecto").setTypeface(null,android.graphics.Typeface.BOLD)
+        val start = slider("Entrada desde negro",0,100,initial.fadeIn," s")
+        val end = slider("Salida a negro",0,100,initial.fadeOut," s")
+        fun settings() = initial.copy(enabled=enabled.isChecked,mode=mode.selectedItemPosition,
+            x=x.progress,y=y.progress,size=size.progress,opacity=opacity.progress,
+            period=period.progress,fadeIn=start.progress,fadeOut=end.progress)
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("Marca de agua y fundidos")
+            .setView(android.widget.ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("Cancelar",null)
+            .setPositiveButton("Aplicar") { _, _ ->
+                val fx = settings()
+                viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Marca y fundidos") { ops ->
+                    val clean = ops.filterNot { it is EditOperation.Adjust && it.finishStyle != null }
+                    if (fx.logo == null && fx.fadeIn == 0 && fx.fadeOut == 0) clean
+                    else clean + EditOperation.Adjust(index = -1, finishStyle = fx)
+                })
+            }.show()
+        choose.setOnClickListener {
+            draftStyle = settings()
+            dialog.dismiss()
+            pickLogo.launch("image/*")
+        }
+    }
+
     private fun setupDirectFrameAdjustment() {
         val parent = canvasContainer.parent as? FrameLayout ?: return
         val density = resources.displayMetrics.density
@@ -2921,6 +3068,23 @@ class VideoEditingActivity : AppCompatActivity() {
         parent.addView(touchLayer, insertAt, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val diamond = findViewById<ImageButton>(R.id.frameDiamondButton)
+        styleOverlay = object : View(this@VideoEditingActivity) {
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                paintFinish(canvas, width.toFloat(), height.toFloat())
+            }
+        }
+        canvasContainer.addView(styleOverlay, FrameLayout.LayoutParams(-1,-1))
+        val branding = TextView(this).apply {
+            text = "◈  Marca"
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            textSize = 13f
+            contentDescription = "Marca de agua y fundidos de video"
+            setBackgroundResource(R.drawable.rounded_time_bg)
+            setOnClickListener { showFinishSettings() }
+        }
+        parent.addView(branding, FrameLayout.LayoutParams(87.dpToPx(),40.dpToPx(),
+            Gravity.TOP or Gravity.END).apply { setMargins(0,10.dpToPx(),10.dpToPx(),0) })
         frameDiamond = diamond
         showDiamond(false)
         var sourceMs = 0L
@@ -6264,6 +6428,9 @@ class VideoEditingActivity : AppCompatActivity() {
 
             textOverlayView?.currentPositionMs = currentGlobalPos
             imageOverlayView?.currentPositionMs = currentGlobalPos
+            styleTime = currentGlobalPos
+            styleEnd = totalDuration
+            if (style.enabled || style.fadeIn > 0 || style.fadeOut > 0) styleOverlay?.invalidate()
 
             if (isKeyframeEditingMode) {
                 updateDraggableOverlayFromKeyframes(currentGlobalPos)
@@ -6381,7 +6548,7 @@ class VideoEditingActivity : AppCompatActivity() {
             if (!transitionActiveThisFrame) {
                 if (activeTransitionIndex != -1) {
                     activeTransitionIndex = -1
-                    cachedTransitionBitmap?.recycle()
+
                     cachedTransitionBitmap = null
                     transitionPreviewOverlayView?.clearSnapshot()
                     transitionPreviewOverlayView?.visibility = View.GONE
@@ -6539,6 +6706,9 @@ class VideoEditingActivity : AppCompatActivity() {
         updateDurationDisplay(clampedPosition.toInt(), totalDuration.toInt())
         textOverlayView?.currentPositionMs = clampedPosition
         imageOverlayView?.currentPositionMs = clampedPosition
+        styleTime = clampedPosition
+        styleEnd = getTotalSequenceDuration()
+        if (style.enabled || style.fadeIn > 0 || style.fadeOut > 0) styleOverlay?.invalidate()
 
         if (isKeyframeEditingMode) {
             updateDraggableOverlayFromKeyframes(clampedPosition)
@@ -8539,7 +8709,7 @@ class VideoEditingActivity : AppCompatActivity() {
         frameExtractionJob?.cancel()
         previewJob?.cancel()
         clearFrameCache()
-        extractedFrames.forEach { if (!it.isRecycled) it.recycle() }
+
         draggableTextOverlay?.deactivate()
         draggableImageOverlay?.deactivate()
         previewFile?.delete()

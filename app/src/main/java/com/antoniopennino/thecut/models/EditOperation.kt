@@ -395,10 +395,11 @@ sealed class EditOperation : Serializable {
         val sharpen: Int = 0,
         val vignette: Int = 0,
         val framing: ClipFrame? = null,
-        val id: String = System.nanoTime().toString()
+        val id: String = System.nanoTime().toString(),
+        val finishStyle: FinishStyle? = null
     ) : EditOperation() {
         fun isDefault(): Boolean {
-            return framing == null && brightness == 0 &&
+            return finishStyle == null && framing == null && brightness == 0 &&
                    contrast == 0 &&
                    warmth == 0 &&
                    shadow == 0 &&
@@ -529,3 +530,10 @@ data class ClipFrame(val x: Float = 0f, val y: Float = 0f,
 }
 
 data class FramePoint(val ms: Long, val frame: ClipFrame) : Serializable
+
+/** Global adjustment (index -1), independent of clip trims and ordering. */
+data class FinishStyle(
+    val logo: Uri? = null, val enabled: Boolean = false, val mode: Int = 0,
+    val x: Int = 93, val y: Int = 93, val size: Int = 18, val opacity: Int = 80,
+    val period: Int = 6, val fadeIn: Int = 0, val fadeOut: Int = 0
+) : java.io.Serializable
