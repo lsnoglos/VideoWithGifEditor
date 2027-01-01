@@ -2088,7 +2088,15 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
                 toolbar.findViewById<ImageButton>(R.id.btnVideoAdjust)?.setBounceClickListener {
                     selectedVideoIndex?.let { index ->
-                        clipEffectsDelegate.showAdjust(index)
+                        MaterialAlertDialogBuilder(this@VideoEditingActivity)
+                    .setTitle("Ajustar toma")
+                    .setItems(arrayOf("Ajustes básicos", "Luz y color · Noche, Ambiente, Glamour", "Estabilizar y enderezar")) { _, option ->
+                        when (option) {
+                            0 -> clipEffectsDelegate.showAdjust(index)
+                            1 -> openLocalStudio(index, false)
+                            2 -> openLocalStudio(index, true)
+                        }
+                    }.show()
                     }
                 }
             }
@@ -2953,6 +2961,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         val projectSourcePath = project.sourceUri.path
                         if (projectSourcePath != null && !isAnimatedGifUri(project.sourceUri) && (!::tempInputFile.isInitialized || tempInputFile.absolutePath != projectSourcePath)) {
                             tempInputFile = File(projectSourcePath)
+                            originalMainVideoDurationMs = if (isImageUri(project.sourceUri)) 5000L else 0L
                             videoFileName = tempInputFile.name
                             try {
                                 val r = android.media.MediaMetadataRetriever()
@@ -5703,7 +5712,175 @@ class VideoEditingActivity : AppCompatActivity() {
         openFilePickerMerge()
     }
 
+    private var insertionTime: Long? = null
+
+    private fun openLocalStudio(index: Int, motion: Boolean) {
+        val items = getSequenceItems()
+        val item = items.getOrNull(index) ?: return
+        val photo = item.isImage || isImageUri(item.uri)
+        if (!photo && (item.speed != 1f || item.isReversed) && item.proxyUri == null) {
+            Toast.makeText(this, "Primero restaurá la velocidad o la reversa del clip", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (::player.isInitialized) player.pause()
+        val offset = if (item.proxyUri == null) item.trimStartMs else item.proxyOffsetMs
+        val duration = item.trimmedDurationMs
+        if (duration <= 0) return
+        val local = (getGlobalPosition() - items.take(index).sumOf { it.trimmedDurationMs })
+            .coerceIn(0L, (duration-3000L).coerceAtLeast(0L))
+        val host = this
+        var sample: kotlinx.coroutines.Job? = null
+        suspend fun render(filters: String, file: File, test: Boolean, progress: (Int) -> Unit): FFmpegRenderEngine.RenderResult {
+            val path = getFilePathFromUri(item.proxyUri ?: item.uri) ?: return FFmpegRenderEngine.RenderResult.Failure("Archivo inaccesible")
+            val seconds = (if (test) minOf(duration,3000L) else duration) / 1000.0
+            val start = (offset + if (test) local else 0L) / 1000.0
+            val input = if (photo) "" else "-ss $start -t $seconds"
+            val options = when {
+                photo -> "-frames:v 1 -update 1"
+                test -> "-an -c:v libx264 -preset ultrafast -crf 19 -pix_fmt yuv420p"
+                else -> "-map 0:v:0 -map 0:a:0? -c:v libx264 -preset veryfast -crf 17 -pix_fmt yuv420p -c:a aac -b:a 192k"
+            }
+            val chain = if (photo) filters else "$filters,pad=ceil(iw/2)*2:ceil(ih/2)*2"
+            // Strong mode uses the same trimmed frames for both passes. Builds without
+            // libvidstab can still use the native single-pass filter.
+            if (filters.startsWith("deshake=rx=48:")) {
+                val motionFile = File.createTempFile("motion_", ".trf", cacheDir)
+                try {
+                    val detect = "-y -filter_threads 2 $input -i \"$path\" -an -vf vidstabdetect=shakiness=6:accuracy=10:result=${motionFile.absolutePath} -f null -"
+                    val analyzed = ffmpegEngine.exportFinal(detect, seconds, { progress(it * 40 / 100) }, isRetry=true)
+                    if (analyzed is FFmpegRenderEngine.RenderResult.Success && motionFile.length() > 0) {
+                        val stable = "vidstabtransform=input=${motionFile.absolutePath}:smoothing=15:optzoom=1:interpol=bilinear," + chain.substringAfter(',')
+                        val pass = "-y -filter_threads 2 $input -i \"$path\" -vf \"$stable\" $options \"${file.absolutePath}\""
+                        val result = ffmpegEngine.exportFinal(pass,seconds,{ progress(40 + it * 60 / 100) },isRetry=true)
+                        if (result is FFmpegRenderEngine.RenderResult.Success) return result
+                    }
+                } finally { motionFile.delete() }
+                progress(0)
+            }
+            val cmd = "-y -filter_threads 2 $input -i \"$path\" -vf \"$chain\" $options \"${file.absolutePath}\""
+            val result = ffmpegEngine.exportFinal(cmd,seconds,progress,isRetry=true)
+            return result
+        }
+        val suffix = if (photo) ".png" else ".mp4"
+        LocalStudio.show(this,photo,motion,preview = { filters, done ->
+            sample = lifecycleScope.launch {
+                val file = File.createTempFile("sample_",suffix,cacheDir)
+                var shown = false
+                try {
+                    val ok = render(filters,file,true,{}) is FFmpegRenderEngine.RenderResult.Success && file.length() > 0
+                    done(ok)
+                    if (!ok || isFinishing) return@launch
+                    val video = if (photo) null else android.widget.VideoView(host).apply {
+                        setVideoPath(file.absolutePath)
+                        setOnPreparedListener { it.isLooping = true; start() }
+                    }
+                    val content: View = video ?: ImageView(host).apply {
+                        adjustViewBounds = true
+                        setImageURI(Uri.fromFile(file))
+                    }
+                    MaterialAlertDialogBuilder(host).setView(content)
+                        .setPositiveButton("Volver",null)
+                        .setOnDismissListener { video?.stopPlayback(); file.delete() }.show()
+                    shown = true
+                } finally { if (!shown) file.delete() }
+            }
+        }, close = { sample?.cancel() }, apply = { filters ->
+            sample?.cancel()
+            lifecycleScope.launch {
+                val dir = File(filesDir,"nglv_media").apply { mkdirs() }
+                val output = File(dir,"studio_${java.util.UUID.randomUUID()}$suffix")
+                showLoading(if (motion) "Ajustando movimiento…" else "Aplicando luz y color…")
+                val result = try {
+                    processClip(output.absolutePath) { progress ->
+                        render(filters,output,false,progress)
+                    }
+                } finally { hideLoading() }
+                if (result !is FFmpegRenderEngine.RenderResult.Success || getSequenceItems().getOrNull(index) != item) {
+                    output.delete()
+                    Toast.makeText(host,"No se pudo aplicar. El original se conserva.",Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                installStudioClip(index,item,Uri.fromFile(output),photo)
+            }
+        })
+    }
+
+    private fun installStudioClip(index: Int, item: EditOperation.MergeItem, uri: Uri, photo: Boolean) {
+        val duration = item.trimmedDurationMs
+        val replacement = item.copy(uri=uri,durationMs=duration,trimStartMs=0L,trimEndMs=duration,
+            speed=1f,isReversed=false,proxyUri=null,scrubProxyUri=null,proxyOffsetMs=0L,isImage=photo)
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateProjectCommand("Mejorar toma") { project ->
+            val ops = project.operations.mapNotNull { op ->
+                when {
+                    index == 0 && (op is EditOperation.Trim || op is EditOperation.SpeedMain || op is EditOperation.ReverseMain) -> null
+                    index > 0 && op is EditOperation.Merge -> op.copy(items=op.items.toMutableList().apply { set(index-1,replacement) })
+                    op is EditOperation.Adjust && op.index == index && !op.framing?.points.isNullOrEmpty() -> {
+                        val track = checkNotNull(op.framing)
+                        val times = track.points.orEmpty().map { it.ms }.filter { it > item.trimStartMs && it < item.trimEndMs }
+                        val keys = (listOf(item.trimStartMs)+times+item.trimEndMs).map {
+                            com.antoniopennino.thecut.models.FramePoint(((it-item.trimStartMs)/item.speed).toLong(),track.at(it))
+                        }.distinctBy { it.ms }
+                        op.copy(framing=track.copy(points=keys))
+                    }
+                    else -> op
+                }
+            }.toMutableList()
+            if (index == 0) {
+                ops.add(0,EditOperation.Trim(0L,duration))
+                project.copy(sourceUri=uri,scrubProxyUri=null,operations=ops)
+            } else project.copy(operations=ops)
+        })
+    }
+
+    private fun captureInsertion() {
+        if (::player.isInitialized) player.pause()
+        insertionTime = getGlobalPosition()
+    }
+
+    private fun nearestCut(items: List<EditOperation.MergeItem>, time: Long): Pair<Int, Long> {
+        var edge = 0L
+        items.forEachIndexed { i, item ->
+            val next = edge + item.trimmedDurationMs
+            if (time - edge < next - time) return i to edge
+            edge = next
+        }
+        return items.size to edge
+    }
+
+    private fun insertAtCut(batch: List<EditOperation.MergeItem>, time: Long) {
+        val old = getSequenceItems()
+        val slot = nearestCut(old, time).first
+        if (slot == old.size) {
+            viewModel.addMergeOperation(batch)
+            return
+        }
+        val sequence = old.toMutableList().apply { addAll(slot, batch) }
+        fun shift(i: Int) = if (i >= slot) i + batch.size else i
+        selectedVideoIndex = selectedVideoIndex?.let { shift(it) }
+        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateProjectCommand("Insertar clips") { project ->
+            val ops = project.operations.mapNotNull { op ->
+                when (op) {
+                    is EditOperation.Merge -> null
+                    is EditOperation.Trim, is EditOperation.SpeedMain, is EditOperation.ReverseMain,
+                    is EditOperation.MirrorMain, is EditOperation.MaskMain -> if (slot == 0) null else op
+                    is EditOperation.Adjust -> op.copy(index = shift(op.index))
+                    is EditOperation.MuteClip -> op.copy(index = shift(op.index))
+                    is EditOperation.ColorFilter -> op.copy(index = shift(op.index))
+                    is EditOperation.Transition -> op.copy(index = shift(op.index))
+                    else -> op
+                }
+            }.toMutableList()
+            ops.add(EditOperation.Merge(sequence.drop(1)))
+            if (slot == 0) {
+                val first = sequence.first()
+                ops.add(0, EditOperation.Trim(first.trimStartMs, first.trimEndMs))
+                project.copy(sourceUri = first.uri, scrubProxyUri = null, operations = ops)
+            } else project.copy(operations = ops)
+        })
+    }
+
     private fun openFilePickerMerge() {
+        captureInsertion()
         val picker = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet().apply {
             initialMediaType = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet.MediaType.VIDEO
             showCategoryTabs = true
@@ -5729,14 +5906,14 @@ class VideoEditingActivity : AppCompatActivity() {
         lifecycleScope.launch {
             preparingBatch = true
             try {
-                appendMedia(selectedVideoUris, 0)
+                appendMedia(selectedVideoUris, 0, insertionTime ?: getGlobalPosition())
             } finally {
                 finishMediaImport()
             }
         }
     }
 
-    private suspend fun appendMedia(selectedVideoUris: List<Uri>, previous: Int) {
+    private suspend fun appendMedia(selectedVideoUris: List<Uri>, previous: Int, time: Long? = null) {
         if (selectedVideoUris.isEmpty()) return
         isImportLoading = true
         val total = selectedVideoUris.size + previous
@@ -5800,7 +5977,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         if (mergeItems.isNotEmpty()) {
             showLoading("Creando la línea de tiempo…", initialPercent = 100)
-            viewModel.addMergeOperation(mergeItems)
+            if (time == null) viewModel.addMergeOperation(mergeItems) else insertAtCut(mergeItems, time)
         }
         val failed = selectedVideoUris.size - mergeItems.size
         if (failed > 0) Toast.makeText(this,"Archivos que no se pudieron importar: $failed",Toast.LENGTH_LONG).show()
@@ -5980,6 +6157,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun audioAction() {
+        captureInsertion()
         val picker = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet().apply {
             initialMediaType = com.antoniopennino.thecut.customviews.MediaPickerBottomSheet.MediaType.AUDIO
             showCategoryTabs = false
@@ -6006,6 +6184,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun processAudioSelected(audioUri: Uri) {
+        val cut = nearestCut(getSequenceItems(), insertionTime ?: getGlobalPosition()).second
         lifecycleScope.launch {
             val tempFile = withContext(Dispatchers.IO) { copyContentUriToTempFile(audioUri, "audio", ".m4a") }
             if (tempFile != null) {
@@ -6020,13 +6199,13 @@ class VideoEditingActivity : AppCompatActivity() {
                     } catch(e: Exception) { 0L }
                 }
                 val totalSeqDur = getTotalSequenceDuration()
-                val endGlobalMs = if (realDurationMs > 0) minOf(totalSeqDur, realDurationMs) else totalSeqDur
+                val endGlobalMs = if (realDurationMs > 0) cut + realDurationMs else maxOf(totalSeqDur, cut + 1L)
                 viewModel.addOperation(
                     com.antoniopennino.thecut.models.EditOperation.AddBackgroundAudio(
                         audioUri = tempUri,
                         internalStartMs = 0L,
                         internalEndMs = realDurationMs,
-                        startTimeMs = 0L,
+                        startTimeMs = cut,
                         endTimeMs = endGlobalMs,
                         originalDurationMs = realDurationMs
                     )

@@ -333,13 +333,9 @@ class TrackTrimView @JvmOverloads constructor(
             }
         }
 
-        if (isTrimEnabled && (!isMainVideoTrack || isSelectedTrack || held)) {
+        if (isTrimEnabled) {
             val currentHandleWidth = minOf((endX-startX)/3f, 12f * resources.displayMetrics.density * currentHandleScale)
-            if (isMainVideoTrack) {
-                handlePaint.color = Color.parseColor("#FF4081")
-            } else {
-                handlePaint.color = Color.WHITE
-            }
+            handlePaint.color = Color.WHITE
             // Draw left handle
             canvas.drawRect(startX, 0f, startX + currentHandleWidth, height.toFloat(), handlePaint)
             // Draw right handle
@@ -347,7 +343,7 @@ class TrackTrimView @JvmOverloads constructor(
 
             // Draw vertical grip lines on the handles
             val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#4D000000") // Subtle dark overlay for grips
+                color = Color.parseColor("#88000000") // Subtle dark overlay for grips
                 style = Paint.Style.STROKE
                 strokeWidth = 3f
             }
