@@ -384,6 +384,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private fun writeNamedProject(uri: Uri, after: (() -> Unit)?, automatic: Boolean = false) {
         val project = viewModel.project.value ?: return
         if (writingProject) return
+        countWork("guardados")
         writingProject = true
         lifecycleScope.launch {
             try {
@@ -524,10 +525,151 @@ class VideoEditingActivity : AppCompatActivity() {
             .setNeutralButton("Cancelar",null).show()
     }
 
+    // Local, opt-in, bounded diagnostic trace. No filenames, project data or commands.
+    private val diagnosticCounts = java.util.concurrent.ConcurrentHashMap<String,java.util.concurrent.atomic.AtomicLong>()
+    @Volatile private var tracingEditor = false
+    private var traceJob: Job? = null
+    private var traceTime = 0L
+    private var traceCpu = 0L
+    private var traceSummary = "Sin muestras"
+    private val traceWriter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val traceFile get() = File(filesDir,"editor-trace.txt")
+    private val previousTrace get() = File(filesDir,"editor-trace-old.txt")
+
+    private fun countWork(key: String, amount: Long = 1L) {
+        if (tracingEditor) diagnosticCounts.computeIfAbsent(key) {
+            java.util.concurrent.atomic.AtomicLong()
+        }.addAndGet(amount)
+    }
+
+    private fun sampleEditor(reason: String) {
+        if (!tracingEditor || traceWriter.isShutdown) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val elapsed = now - traceTime
+        val cpuMs = cpu - traceCpu
+        traceTime = now
+        traceCpu = cpu
+        val usage = if (elapsed >= 100) "${100*cpuMs/elapsed}%" else "n/d"
+        val state = when {
+            viewModel.uiState.value.isExporting -> "exportando"
+            preparingBatch || isImportLoading -> "importando"
+            adjustingFrame -> "encuadre"
+            isTrackDragging || isUserScrollingTimeline -> "desplazamiento"
+            ::player.isInitialized && player.isPlaying -> "reproduccion"
+            else -> "pausa"
+        }
+        val ops = viewModel.project.value?.operations.orEmpty()
+        val clips = ops.filterIsInstance<EditOperation.Merge>().firstOrNull()?.items.orEmpty().size + 1
+        val points = ops.filterIsInstance<EditOperation.Adjust>().sumOf { it.framing?.points?.size ?: 0 }
+        val position = if (::player.isInitialized) getGlobalPosition() else 0L
+        val jobs = activeRenderJobs.count { it.isActive }
+        val players = timelineAudioPlayers.size
+        val work = diagnosticCounts.entries.mapNotNull { (key,value) ->
+            val n = value.getAndSet(0L)
+            if (n == 0L) null else "$key=$n"
+        }.sorted().joinToString(" ")
+        val stamp = System.currentTimeMillis()
+        val context = applicationContext
+        val summary = "CPU del proceso $usage · $clips clips · $points rombos"
+        traceWriter.execute {
+            runCatching {
+                val battery = context.registerReceiver(null,android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val temp = battery?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE,Int.MIN_VALUE)
+                    ?.takeUnless { it == Int.MIN_VALUE }?.div(10f)
+                val plugged = battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED,-1)
+                val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) runCatching {
+                    (context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).currentThermalStatus
+                }.getOrNull() else null
+                val rt = Runtime.getRuntime()
+                val heap = (rt.totalMemory()-rt.freeMemory())/1048576
+                val native = android.os.Debug.getNativeHeapAllocatedSize()/1048576
+                val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS",java.util.Locale.US).format(java.util.Date(stamp))
+                val line = "$date $reason $state intervaloMs=$elapsed cpuMs=$cpuMs cpu=$usage bateriaC=$temp conectado=$plugged termico=$thermal heapMiB=$heap nativoMiB=$native posicionMs=$position clips=$clips rombos=$points tareas=$jobs reproductoresAudio=$players $work\n"
+                if (traceFile.length() >= 128*1024L) {
+                    previousTrace.delete()
+                    if (!traceFile.renameTo(previousTrace)) traceFile.delete()
+                }
+                traceFile.appendText(line)
+                runOnUiThread { traceSummary = "$summary\nBatería ${temp ?: "—"} °C · Nivel térmico ${thermal ?: "—"}" }
+            }.onFailure { runOnUiThread { traceSummary = "No se pudo registrar esta muestra" } }
+        }
+    }
+
+    private fun beginSamples() {
+        if (!tracingEditor || traceJob?.isActive == true) return
+        traceCpu = android.os.Process.getElapsedCpuTime()
+        traceTime = android.os.SystemClock.elapsedRealtime()
+        sampleEditor("inicio")
+        traceJob = lifecycleScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5000)
+                sampleEditor("muestra")
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::viewModel.isInitialized) beginSamples()
+    }
+
+    private val exportTrace = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) traceWriter.execute {
+            val ok = runCatching {
+                val files = listOf(previousTrace,traceFile).filter { it.length() > 0 }
+                check(files.isNotEmpty())
+                requireNotNull(contentResolver.openOutputStream(uri,"wt")).buffered().use { output ->
+                    output.write("Noel Editor · CPU 100% = un núcleo · batería en °C · térmico Android 0-6 · contadores por intervalo\n".toByteArray())
+                    files.forEach { file -> file.inputStream().use { it.copyTo(output) } }
+                }
+            }.isSuccess
+            runOnUiThread { Toast.makeText(this,if (ok) "Registro guardado" else "No se pudo exportar el registro",Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    private fun diagnosticMenu() {
+        val toggle = if (tracingEditor) "Detener registro" else "Iniciar registro"
+        MaterialAlertDialogBuilder(this).setTitle("Diagnóstico de rendimiento")
+            .setMessage("$traceSummary\n\nMuestras cada 5 segundos mientras usás el editor. Solo se guardan medidas y contadores locales. El porcentaje de CPU puede superar el 100 % si se usan varios núcleos.")
+            .setPositiveButton(toggle) { _, _ ->
+                if (tracingEditor) {
+                    sampleEditor("fin")
+                    traceJob?.cancel()
+                    tracingEditor = false
+                } else {
+                    diagnosticCounts.clear()
+                    tracingEditor = true
+                    beginSamples()
+                }
+            }
+            .setNeutralButton("Exportar TXT") { _, _ ->
+                if (!tracingEditor && !traceFile.exists() && !previousTrace.exists()) {
+                    Toast.makeText(this,"Primero iniciá el registro",Toast.LENGTH_SHORT).show()
+                } else exportTrace.launch("Noel_diagnostico_${System.currentTimeMillis()}.txt")
+            }
+            .setNegativeButton("Borrar") { _, _ ->
+                tracingEditor = false
+                traceJob?.cancel()
+                traceSummary = "Sin muestras"
+                traceWriter.execute { traceFile.delete(); previousTrace.delete() }
+            }.show()
+    }
+
+    private fun needsWaveform(uri: Uri): Boolean {
+        // The GIF importer always encodes with -an. A split keeps this same URI.
+        val silent = uri.scheme == "file" && uri.path?.startsWith(File(filesDir,"nglv_media").path + "/") == true &&
+            uri.lastPathSegment?.let { it.startsWith("gif_") && it.endsWith(".mp4") } == true
+        countWork(if (silent) "ondasGifEvitadas" else "ondasVideo")
+        return !silent
+    }
+
     private fun projectMenu() {
         if (::player.isInitialized) player.pause()
         MaterialAlertDialogBuilder(this).setTitle("Proyecto")
-            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…","Copia portátil con medios…")) { _, choice ->
+            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…","Copia portátil con medios…","Diagnóstico de rendimiento")) { _, choice ->
                 when (choice) {
                     0 -> showQuitConfirmationDialog()
                     1 -> {
@@ -542,6 +684,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     3 -> saveNamedProject(true)
                     4 -> showQualitySettingsDialog()
                     5 -> backupLauncher.launch("Noel_${System.currentTimeMillis()}_portatil.nglv")
+                    6 -> diagnosticMenu()
                 }
             }.show()
     }
@@ -560,6 +703,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun checkpoint(project: VideoProject, target: Uri?, version: Long) {
+        countWork("copias")
         try {
             val recipe = com.antoniopennino.thecut.models.EditRecipe.fromVideoProject(project.sourceName, project)
             val json = com.antoniopennino.thecut.utils.ProjectSerializer.serialize(recipe)
@@ -1994,6 +2138,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 val relative = (still.width.toFloat()/still.height/ratio).coerceAtLeast(0.001f)
                 val displayed = initial ?: defaultClipFrame(relative,image,crop)
                 ClipFraming(this@VideoEditingActivity,still,ratio,displayed).showEditor { frame ->
+                    countWork("edicionesEncuadre")
                     viewModel.setClipFrame(index,frame)
                     syncUiWithPlayer()
                 }
@@ -2014,6 +2159,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private var lastCanvasCrop: EditOperation.Crop? = null
     private var framedPreview = false
     private fun previewFrame(frame: ClipFrame?, image: Boolean) {
+        countWork("encuadres")
         if (frame == null && !framedPreview) return
         val parent = mainVideoMaskContainer ?: return
         if (parent.width <= 0 || parent.height <= 0) return
@@ -2797,6 +2943,7 @@ class VideoEditingActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             viewModel.project.collect { project ->
+                countWork("cambiosProyecto")
                 if (project != null) {
                     updateStyle(project.operations.filterIsInstance<EditOperation.Adjust>()
                         .lastOrNull { it.finishStyle != null }?.finishStyle ?: FinishStyle())
@@ -3198,6 +3345,7 @@ class VideoEditingActivity : AppCompatActivity() {
                         if (choice == 2 && last-first > 1) result = result.edit((first+last)/2,zoom,0L,true)
                         result = result.edit(last,if (choice == 0) zoom else base,0L,true)
                     }
+                    countWork("edicionesEncuadre")
                     viewModel.setClipFrame(index,result)
                     previewFrame(result.at(sourceMs),image)
                 }.setNegativeButton("Cancelar",null).show()
@@ -3206,6 +3354,7 @@ class VideoEditingActivity : AppCompatActivity() {
         diamond.setOnClickListener {
             if (capture()) {
                 val next = (track ?: current).edit(sourceMs,current,tolerance,true)
+                countWork("edicionesEncuadre")
                 viewModel.setClipFrame(index,next)
                 previewFrame(next.at(sourceMs),image)
                 showDiamond(next.points.orEmpty().any { kotlin.math.abs(it.ms-sourceMs) <= tolerance })
@@ -3265,6 +3414,7 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
                 MotionEvent.ACTION_UP -> {
                     adjustingFrame = false
+                    if (changed && current != saved) countWork("edicionesEncuadre")
                     if (changed && current != saved) viewModel.setClipFrame(index,
                         (track ?: current).edit(sourceMs,current,tolerance))
                 }
@@ -5311,6 +5461,7 @@ class VideoEditingActivity : AppCompatActivity() {
         val localSplitTimeMs = item.trimStartMs + Math.round(localOffset * item.speed.toDouble())
         if (localSplitTimeMs <= item.trimStartMs || localSplitTimeMs >= item.trimEndMs) return
         
+        countWork("cortes")
         viewModel.splitVideoSegment(index, localSplitTimeMs, item.uri, item.durationMs)
         selectedVideoIndex = null
         exitVideoEditingMode()
@@ -6214,6 +6365,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun getSequenceItems(): List<com.antoniopennino.thecut.models.EditOperation.MergeItem> {
+        countWork("lecturasSecuencia")
         val items = mutableListOf<com.antoniopennino.thecut.models.EditOperation.MergeItem>()
         if (!::tempInputFile.isInitialized) return items
         
@@ -6438,6 +6590,8 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun syncUiWithPlayer() {
+        val traceStart = if (tracingEditor) System.nanoTime() else 0L
+        countWork("vista")
         val currentGlobalPos = getGlobalPosition()
         val totalDuration = getTotalSequenceDuration()
 
@@ -6580,6 +6734,11 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
             }
         }
+        if (traceStart != 0L) {
+            val elapsedUs = (System.nanoTime() - traceStart) / 1000L
+            countWork("vistaUs", elapsedUs)
+            if (elapsedUs >= 16000L) countWork("vistaLentas")
+        }
     }
 
     // A seek changes the player window before the decoder replaces the old texture.
@@ -6634,6 +6793,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun holdCutFrame(nextIndex: Int) {
+        countWork("capturasCorte")
         val container = mainVideoMaskContainer ?: return
         val next = getSequenceItems().getOrNull(nextIndex)
         if (next == null || next.isImage || isImageUri(next.uri)) {
@@ -6691,6 +6851,7 @@ class VideoEditingActivity : AppCompatActivity() {
     private var pendingSeekRunnable: Runnable? = null
 
     private fun seekToGlobalPosition(globalPos: Long, force: Boolean = false) {
+        countWork("solicitudesSalto")
         if (!::player.isInitialized) return
         if (!force && player.playWhenReady) player.pause()
         
@@ -6708,6 +6869,7 @@ class VideoEditingActivity : AppCompatActivity() {
         
         pendingSeekRunnable?.let { customVideoSeeker.removeCallbacks(it) }
         lastSoughtGlobalPos = clampedPosition
+        countWork("saltos")
         lastSeekCallTimeMs = currentTime
 
         var remainingPos = clampedPosition
@@ -6767,6 +6929,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private suspend fun prepareGifForTimeline(uri: Uri, offset: Int, total: Int): Pair<Uri, Long> {
+        countWork("conversionesGif")
         val duration = try {
             contentResolver.openInputStream(uri)?.use { input ->
                 android.graphics.Movie.decodeStream(input)?.duration()?.toLong()
@@ -6962,6 +7125,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun renderTracks(project: VideoProject) {
+        countWork("solicitudesPistas")
         if (!::sequenceTrackContainer.isInitialized) return
         pendingRenderRunnable?.let { sequenceTrackContainer.removeCallbacks(it) }
         val runnable = Runnable {
@@ -7090,6 +7254,8 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun performRenderTracks(project: VideoProject) {
+        val traceStart = if (tracingEditor) System.nanoTime() else 0L
+        countWork("pistas")
         if (preparingBatch) return
         activeRenderJobs.forEach { it.cancel() }
         activeRenderJobs.clear()
@@ -7125,6 +7291,11 @@ class VideoEditingActivity : AppCompatActivity() {
         timelineController.renderKeyframeTracks(project.operations, editingDuration)
 
         updateTimelineAddButtonPosition()
+        if (traceStart != 0L) {
+            val elapsedUs = (System.nanoTime() - traceStart) / 1000L
+            countWork("pistasUs", elapsedUs)
+            if (elapsedUs >= 16000L) countWork("pistasLentas")
+        }
     }
 
     private var explicitAudioSeek = true
@@ -7152,6 +7323,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun syncTimelineAudio() {
+        countWork("sincronizacionesAudio")
         if (volumeBeforeNarration != null) return
         if (!::player.isInitialized || !::viewModel.isInitialized) return
         val ops = viewModel.project.value?.let { playbackTracks(it) }.orEmpty()
@@ -7249,6 +7421,7 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private fun rebuildPlayerSource(sequenceItems: List<com.antoniopennino.thecut.models.EditOperation.MergeItem>, totalSequenceDuration: Long) {
+        countWork("recargasReproductor")
         val mediaSourceFactory = com.google.android.exoplayer2.source.DefaultMediaSourceFactory(this)
         
         // MergingMediaSource exposes alternate audio tracks; ExoPlayer selects only one.
@@ -7523,7 +7696,7 @@ class VideoEditingActivity : AppCompatActivity() {
             // Selection highlight is drawn by TrackTrimView in the foreground
             segmentView.background = null
             
-            if (!isPhoto) {
+            if (!isPhoto && needsWaveform(item.uri)) {
                 val viewRef = trackTrimView
                 val waveJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                     val path = getFilePathFromUri(item.uri)
@@ -7853,6 +8026,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     val waveJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                         val path = getFilePathFromUri(op.audioUri)
                         if (path != null) {
+                            countWork("ondasAudio")
                             val amps = com.antoniopennino.thecut.utils.AudioWaveformExtractor.extractWaveform(this@VideoEditingActivity, path,
                                 startMs = op.internalStartMs,
                                 durationMs = (op.endTimeMs ?: totalSequenceDuration) - (op.startTimeMs ?: 0L))
@@ -8040,7 +8214,7 @@ class VideoEditingActivity : AppCompatActivity() {
         trimTrackView.activeEndMs = item.trimEndMs
         trimTrackView.setRange(maxDur, item.trimStartMs, item.trimEndMs)
         
-        if (!isPhoto) {
+        if (!isPhoto && needsWaveform(item.uri)) {
             val waveJob = lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val path = getFilePathFromUri(item.uri)
                 if (path != null) {
@@ -8147,6 +8321,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (durationMs <= 0) return null
         
         val cached = frameCache.get(uri)
+        countWork(if (cached == null) "fallosCache" else "aciertosCache")
         if (cached != null) {
             adapter.updateFrames(cached)
             return null
@@ -8172,6 +8347,7 @@ class VideoEditingActivity : AppCompatActivity() {
                             retriever.setDataSource(this@VideoEditingActivity, uri)
                         }
 
+                        countWork("extraccionesMiniaturas")
                         val frameCount = 15
                         val intervalUs = (durationMs * 1000) / frameCount
 
@@ -8716,6 +8892,8 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        sampleEditor("segundoPlano")
+        traceJob?.cancel()
         super.onPause()
         if (::player.isInitialized) {
             player.pause()
@@ -8725,6 +8903,8 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        tracingEditor = false
+        traceWriter.shutdown()
         clearCutCover()
         if (::sequenceTrackContainer.isInitialized) {
             pendingRenderRunnable?.let { sequenceTrackContainer.removeCallbacks(it) }
