@@ -4262,7 +4262,7 @@ class VideoEditingActivity : AppCompatActivity() {
         if (index < 0 || index >= sequenceItems.size) return
         val item = sequenceItems[index]
 
-        showLoading("Creating freeze frame...")
+        showLoading("Congelando fotograma…")
         isImportLoading = true
 
         val globalPos = getGlobalPosition()
@@ -4305,7 +4305,9 @@ class VideoEditingActivity : AppCompatActivity() {
 
                 val mp4File = File(cacheDir, "freeze_vid_${System.nanoTime()}.mp4")
                 val cmd = "-y -loop 1 -i \"${pngFile.absolutePath}\" -c:v h264_mediacodec -t 3 -pix_fmt yuv420p -vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" \"${mp4File.absolutePath}\""
-                val renderResult = ffmpegEngine.executeCommand(cmd)
+                val renderResult = ffmpegEngine.exportFinal(cmd, 3.0, { p ->
+                    runOnUiThread { if (isImportLoading) updateLoadingProgress(p.coerceAtMost(99)) }
+                })
 
                 try {
                     pngFile.delete()
@@ -4599,7 +4601,13 @@ class VideoEditingActivity : AppCompatActivity() {
                 }
                 val filters = filter.joinToString(",")
                 val cmd = "-y -ss ${snapshotCursor / 1000.0} -t ${duration / 1000.0} -i \"$path\" -vn -af \"$filters\" -c:a aac -b:a 192k \"${output.absolutePath}\""
-                val result = ffmpegEngine.executeCommand(cmd)
+                val sampleJob = coroutineContext[kotlinx.coroutines.Job]
+                val result = ffmpegEngine.exportFinal(cmd, duration / 1000.0, { p ->
+                    runOnUiThread {
+                        if (!dismissed && sampleJob?.isActive == true && previewJob === sampleJob)
+                            helper.text = "Preparando muestra… ${p.coerceAtMost(99)}%"
+                    }
+                })
                 if (!dismissed && result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success) {
                     try {
                         preview = android.media.MediaPlayer().apply {
@@ -5056,6 +5064,51 @@ class VideoEditingActivity : AppCompatActivity() {
         }
     }
 
+    private suspend fun processClip(
+        output: String,
+        render: suspend ((Int) -> Unit) -> FFmpegRenderEngine.RenderResult
+    ): FFmpegRenderEngine.RenderResult = kotlinx.coroutines.coroutineScope {
+        val job = checkNotNull(coroutineContext[kotlinx.coroutines.Job])
+        val cancel = loadingScreen.findViewById<View>(R.id.cancelProcessing)
+        val subtitle = loadingScreen.findViewById<TextView>(R.id.tvLoadingSubtitle)
+        val started = android.os.SystemClock.elapsedRealtime()
+        val percent = java.util.concurrent.atomic.AtomicInteger(0)
+        cancel.visibility = View.VISIBLE
+        cancel.setOnClickListener { job.cancel() }
+        subtitle.visibility = View.VISIBLE
+        fun clock(seconds: Long) = "%02d:%02d".format(seconds / 60, seconds % 60)
+        val ticker = launch {
+            var previous = 0
+            var attempt = started
+            while (true) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val p = percent.get()
+                if (p < previous) attempt = now
+                previous = p
+                updateLoadingProgress(p)
+                val elapsed = (now - started) / 1000
+                val eta = if (p in 2..98 && now - attempt >= 2000)
+                    " · Faltan ≈ " + clock((now - attempt) * (100 - p) / p / 1000)
+                else if (p == 99) " · Finalizando…" else if (p == 0) " · Preparando…" else ""
+                subtitle.text = "Transcurrido " + clock(elapsed) + eta
+                kotlinx.coroutines.delay(300)
+            }
+        }
+        var keep = false
+        try {
+            val result = render { percent.set(it.coerceIn(0, 99)) }
+            keep = result is FFmpegRenderEngine.RenderResult.Success && job.isActive
+            if (keep) updateLoadingProgress(100)
+            result
+        } finally {
+            ticker.cancel()
+            cancel.setOnClickListener(null)
+            cancel.visibility = View.GONE
+            if (!keep) File(output).delete()
+            if (!job.isActive) hideLoading()
+        }
+    }
+
     private fun showLoading(message: String, subtitle: String? = null, initialPercent: Int? = null) {
         val tvLoadingTitle = loadingScreen.findViewById<TextView>(R.id.tvLoadingTitle)
         val tvLoadingSubtitle = loadingScreen.findViewById<TextView>(R.id.tvLoadingSubtitle)
@@ -5073,10 +5126,18 @@ class VideoEditingActivity : AppCompatActivity() {
         } else {
             tvLoadingPercentage?.visibility = View.GONE
         }
+        loadingScreen.findViewById<View>(R.id.editProgress).visibility = View.GONE
+        loadingScreen.findViewById<View>(R.id.loadingSpinner).visibility = View.VISIBLE
+        if (initialPercent != null) updateLoadingProgress(initialPercent)
         loadingScreen.visibility = View.VISIBLE
     }
 
     private fun updateLoadingProgress(percent: Int) {
+        loadingScreen.findViewById<View>(R.id.loadingSpinner).visibility = View.GONE
+        loadingScreen.findViewById<android.widget.ProgressBar>(R.id.editProgress).apply {
+            visibility = View.VISIBLE
+            progress = percent.coerceIn(0, 100)
+        }
         val tvLoadingPercentage = loadingScreen.findViewById<TextView>(R.id.tvLoadingPercentage)
         tvLoadingPercentage?.text = "${percent.coerceIn(0, 100)}%"
         tvLoadingPercentage?.visibility = View.VISIBLE
@@ -5141,15 +5202,18 @@ class VideoEditingActivity : AppCompatActivity() {
             // Reset to normal speed, but preserve reverse if it is reversed!
             if (item.isReversed) {
                 lifecycleScope.launch {
-                    showLoading("Resetting speed...")
+                    showLoading("Restableciendo velocidad…")
                     val outputFileName = "proxy_reverse_${System.currentTimeMillis()}.mp4"
                     val outputFilePath = java.io.File(cacheDir, outputFileName).absolutePath
-                    val result = ffmpegEngine.reverseVideo(
-                        sourceFilePath = getFilePathFromUri(item.uri) ?: "",
-                        startMs = item.trimStartMs,
-                        endMs = item.trimEndMs,
-                        outputFilePath = outputFilePath
-                    )
+                    val result = processClip(outputFilePath) { progress ->
+                        ffmpegEngine.reverseVideo(
+                            sourceFilePath = getFilePathFromUri(item.uri) ?: "",
+                            startMs = item.trimStartMs,
+                            endMs = item.trimEndMs,
+                            outputFilePath = outputFilePath,
+                            progress = progress
+                        )
+                    }
                     hideLoading()
                     if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success) {
                         val proxyUri = android.net.Uri.fromFile(java.io.File(result.outputPath))
@@ -5176,32 +5240,42 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            showLoading("Applying speed changes...")
+            showLoading("Aplicando velocidad $speed×${if (item.isReversed) " · 1/2" else ""}")
             val outputFileName = "proxy_speed_${System.currentTimeMillis()}.mp4"
             val outputFilePath = File(File(filesDir, "nglv_media").apply { mkdirs() }, outputFileName).absolutePath
 
-            val result = ffmpegEngine.generateSpeedProxy(
-                sourceFilePath = getFilePathFromUri(item.uri) ?: "",
-                startMs = item.trimStartMs,
-                endMs = item.trimEndMs,
-                speed = speed,
-                outputFilePath = outputFilePath
-            )
+            val result = processClip(outputFilePath) { progress ->
+                ffmpegEngine.generateSpeedProxy(
+                    sourceFilePath = getFilePathFromUri(item.uri) ?: "",
+                    startMs = item.trimStartMs,
+                    endMs = item.trimEndMs,
+                    speed = speed,
+                    outputFilePath = outputFilePath,
+                    progress = progress
+                )
+            }
 
             if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success) {
                 if (item.isReversed) {
-                    showLoading("Reversing speed-adjusted video...")
+                    showLoading("Invirtiendo video · 2/2")
                     val reverseFileName = "proxy_reverse_${System.currentTimeMillis()}.mp4"
                     val reverseFilePath = java.io.File(cacheDir, reverseFileName).absolutePath
                     val speedProxyPath = result.outputPath
 
                     val durationMs = ((item.trimEndMs - item.trimStartMs) / speed).toLong()
-                    val reverseResult = ffmpegEngine.reverseVideo(
-                        sourceFilePath = speedProxyPath,
-                        startMs = 0L,
-                        endMs = durationMs,
-                        outputFilePath = reverseFilePath
-                    )
+                    val reverseResult = try {
+                        processClip(reverseFilePath) { progress ->
+                            ffmpegEngine.reverseVideo(
+                                sourceFilePath = speedProxyPath,
+                                startMs = 0L,
+                                endMs = durationMs,
+                                outputFilePath = reverseFilePath,
+                                progress = progress
+                            )
+                        }
+                    } finally {
+                        File(speedProxyPath).delete()
+                    }
 
                     hideLoading()
 
@@ -5254,7 +5328,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            showLoading("Reversing video...")
+            showLoading("Invirtiendo video…")
             val outputFileName = "proxy_reverse_${System.currentTimeMillis()}.mp4"
             val outputFilePath = java.io.File(cacheDir, outputFileName).absolutePath
 
@@ -5264,20 +5338,23 @@ class VideoEditingActivity : AppCompatActivity() {
 
             if (item.proxyUri != null) {
                 sourceFilePath = getFilePathFromUri(item.proxyUri) ?: ""
-                startMs = 0L
-                endMs = item.trimmedDurationMs
+                startMs = item.proxyOffsetMs
+                endMs = startMs + item.trimmedDurationMs
             } else {
                 sourceFilePath = getFilePathFromUri(item.uri) ?: ""
                 startMs = item.trimStartMs
                 endMs = item.trimEndMs
             }
 
-            val result = ffmpegEngine.reverseVideo(
-                sourceFilePath = sourceFilePath,
-                startMs = startMs,
-                endMs = endMs,
-                outputFilePath = outputFilePath
-            )
+            val result = processClip(outputFilePath) { progress ->
+                ffmpegEngine.reverseVideo(
+                    sourceFilePath = sourceFilePath,
+                    startMs = startMs,
+                    endMs = endMs,
+                    outputFilePath = outputFilePath,
+                    progress = progress
+                )
+            }
 
             hideLoading()
 
@@ -5296,17 +5373,20 @@ class VideoEditingActivity : AppCompatActivity() {
 
     private fun regenerateSpeedProxyForUnreverse(index: Int, item: com.antoniopennino.thecut.models.EditOperation.MergeItem) {
         lifecycleScope.launch {
-            showLoading("Restoring forward video...")
+            showLoading("Restaurando reproducción…")
             val outputFileName = "proxy_speed_${System.currentTimeMillis()}.mp4"
             val outputFilePath = File(File(filesDir, "nglv_media").apply { mkdirs() }, outputFileName).absolutePath
 
-            val result = ffmpegEngine.generateSpeedProxy(
-                sourceFilePath = getFilePathFromUri(item.uri) ?: "",
-                startMs = item.trimStartMs,
-                endMs = item.trimEndMs,
-                speed = item.speed,
-                outputFilePath = outputFilePath
-            )
+            val result = processClip(outputFilePath) { progress ->
+                ffmpegEngine.generateSpeedProxy(
+                    sourceFilePath = getFilePathFromUri(item.uri) ?: "",
+                    startMs = item.trimStartMs,
+                    endMs = item.trimEndMs,
+                    speed = item.speed,
+                    outputFilePath = outputFilePath,
+                    progress = progress
+                )
+            }
 
             hideLoading()
 
@@ -5578,7 +5658,9 @@ class VideoEditingActivity : AppCompatActivity() {
                 Toast.makeText(this@VideoEditingActivity, "No se pudo abrir el video", Toast.LENGTH_LONG).show()
                 return@launch
             }
-            val result = withContext(Dispatchers.IO) { engine.extractAudio(sourcePath, output.absolutePath) }
+            val result = processClip(output.absolutePath) { progress ->
+                engine.extractAudio(sourcePath, output.absolutePath, progress)
+            }
             hideLoading()
             if (result is com.antoniopennino.thecut.services.FFmpegRenderEngine.RenderResult.Success && output.exists() && output.length() > 0) {
                 val sequence = getSequenceItems()

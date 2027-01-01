@@ -326,7 +326,8 @@ class FFmpegRenderEngine(private val context: Context) {
                     if (!isRetry && ffmpegCommand.contains("h264_mediacodec")) {
                         Log.w(TAG, "Hardware encoder h264_mediacodec failed or produced no video stream. Falling back to software encoder libx264. Error:\n$diagnosticLog")
                         val fallbackCommand = ffmpegCommand.replace("-c:v h264_mediacodec", "-c:v libx264 -preset veryfast")
-                        return@withContext exportFinal(fallbackCommand, totalDurationSecs, onProgress, isRetry = true)
+                        onProgress?.invoke(0)
+                    return@withContext exportFinal(fallbackCommand, totalDurationSecs, onProgress, isRetry = true)
                     } else if (!isRetry && ffmpegCommand.contains("libx264")) {
                         Log.w(TAG, "Software encoder libx264 failed. Falling back to hardware encoder h264_mediacodec. Error:\n$diagnosticLog")
                         val fallbackCommand = ffmpegCommand.replace("-preset veryfast ", "").replace("-c:v libx264", "-c:v h264_mediacodec -b:v 8M").replace("libx264", "h264_mediacodec")
@@ -336,6 +337,8 @@ class FFmpegRenderEngine(private val context: Context) {
                     Log.e(TAG, "FFmpeg error:\n$diagnosticLog")
                     RenderResult.Failure(error = diagnosticLog, session = session)
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Log.e(TAG, "Exception during FFmpeg execution: ${e.message}", e)
                 val diagnosticLog = createDiagnosticReport(context, ffmpegCommand, null, null, null, e)
@@ -477,11 +480,21 @@ class FFmpegRenderEngine(private val context: Context) {
     /** Extract audio from a video file using FFmpeg. */
     suspend fun extractAudio(
         sourceFilePath: String,
-        outputFilePath: String
+        outputFilePath: String,
+        progress: (Int) -> Unit = {}
     ): RenderResult {
-        // -vn disables video stream, -acodec copy copies the audio stream.
+        val seconds = withContext(Dispatchers.IO) {
+            runCatching {
+                val reader = android.media.MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(sourceFilePath)
+                    reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.div(1000.0)
+                } finally { reader.release() }
+            }.getOrNull()
+        }
         val command = "-y -i \"$sourceFilePath\" -map 0:a:0 -vn -c:a aac -b:a 192k \"$outputFilePath\""
-        return executeCommand(command)
+        return exportFinal(command, seconds, progress)
     }
 
     /**
@@ -513,11 +526,13 @@ class FFmpegRenderEngine(private val context: Context) {
         startMs: Long,
         endMs: Long,
         speed: Float,
-        outputFilePath: String
+        outputFilePath: String,
+        progress: (Int) -> Unit = {}
     ): RenderResult {
         val startSecs = startMs / 1000.0
         val durationSecs = (endMs - startMs) / 1000.0
         
+        if (!speed.isFinite() || speed <= 0 || durationSecs <= 0) return RenderResult.Failure("Velocidad o intervalo inválido")
         val ptsMultiplier = 1.0f / speed
         
         val atempoFilters = mutableListOf<String>()
@@ -535,8 +550,23 @@ class FFmpegRenderEngine(private val context: Context) {
         }
         val audioFilter = atempoFilters.joinToString(",")
         
-        val command = "-y -ss $startSecs -t $durationSecs -i \"$sourceFilePath\" -filter:v \"settb=AVTB,setpts=(PTS-STARTPTS)*${ptsMultiplier},fps=30:round=near,tpad=stop_mode=clone:stop_duration=1,format=yuv420p\" -filter:a \"asetpts=PTS-STARTPTS,$audioFilter\" -t ${durationSecs / speed} \"$outputFilePath\""
-        return executeCommand(command)
+        val software = context.getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
+            .getString("default_encoder", "hardware") == "software"
+        val codec = if (software) "-c:v libx264 -preset veryfast -crf 18"
+            else withContext(Dispatchers.IO) {
+                val bitrate = runCatching {
+                    val reader = android.media.MediaMetadataRetriever()
+                    try {
+                        reader.setDataSource(sourceFilePath)
+                        val w = reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)!!.toLong()
+                        val h = reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)!!.toLong()
+                        (w * h * 6L).coerceIn(2_000_000L, 40_000_000L)
+                    } finally { reader.release() }
+                }.getOrDefault(8_000_000L)
+                "-c:v h264_mediacodec -b:v $bitrate"
+            }
+        val command = "-y -ss $startSecs -t $durationSecs -i \"$sourceFilePath\" -filter:v \"settb=AVTB,setpts=(PTS-STARTPTS)*${ptsMultiplier},fps=30:round=near,tpad=stop_mode=clone:stop_duration=1,format=yuv420p\" -filter:a \"asetpts=PTS-STARTPTS,$audioFilter\" $codec -c:a aac -b:a 192k -t ${durationSecs / speed} \"$outputFilePath\""
+        return exportFinal(command, durationSecs / speed, progress, isRetry = software)
     }
 
     suspend fun generateScrubProxy(
@@ -552,12 +582,13 @@ class FFmpegRenderEngine(private val context: Context) {
         sourceFilePath: String,
         startMs: Long,
         endMs: Long,
-        outputFilePath: String
+        outputFilePath: String,
+        progress: (Int) -> Unit = {}
     ): RenderResult {
         val startSecs = startMs / 1000.0
         val durationSecs = (endMs - startMs) / 1000.0
-        val command = "-y -ss $startSecs -i \"$sourceFilePath\" -to $durationSecs -filter:v \"reverse,format=yuv420p\" -filter:a \"areverse\" -c:v libx264 -c:a aac \"$outputFilePath\""
-        return executeCommand(command)
+        val command = "-y -ss $startSecs -t $durationSecs -i \"$sourceFilePath\" -filter:v \"reverse,format=yuv420p\" -filter:a \"areverse\" -c:v libx264 -preset veryfast -crf 18 -c:a aac \"$outputFilePath\""
+        return exportFinal(command, durationSecs, progress, isRetry = true)
     }
 
     suspend fun cropVideo(
