@@ -767,8 +767,46 @@ class VideoEditingViewModel : ViewModel() {
         val videoOps = nonMergeOps.filter { it is EditOperation.Crop || it is EditOperation.AddText || it is EditOperation.AddImageOverlay || it is EditOperation.AddSubtitles }
         val imageOps = operations.filterIsInstance<EditOperation.AddImageOverlay>()
 
+        // Copy only an unchanged, full-length AVC stream with matching output settings.
+        fun canCopyVideo(): Boolean {
+            if (!sourceFilePath.endsWith(".mp4", true) || operations.any {
+                    it !is EditOperation.AddBackgroundAudio && it !is EditOperation.MuteAudio &&
+                        it !is EditOperation.MuteClip
+                }) return false
+            val extractor = android.media.MediaExtractor()
+            try {
+                extractor.setDataSource(sourceFilePath)
+                val video = (0 until extractor.trackCount).map { extractor.getTrackFormat(it) }
+                    .singleOrNull { it.getString("mime")?.startsWith("video/") == true } ?: return false
+                if (video.getString("mime") != "video/avc" ||
+                    video.getInteger("height") != _exportResolution.value ||
+                    video.getInteger("width") % 2 != 0 ||
+                    (video.containsKey("rotation-degrees") && video.getInteger("rotation-degrees") != 0) ||
+                    video.getInteger("frame-rate") != _exportFps.value) return false
+                val durationUs = video.getLong("durationUs")
+                val frames = if (video.containsKey("frame-count")) video.getInteger("frame-count")
+                else if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    val metadata = android.media.MediaMetadataRetriever()
+                    try {
+                        metadata.setDataSource(sourceFilePath)
+                        metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                            ?.toIntOrNull() ?: return false
+                    } finally {
+                        metadata.release()
+                    }
+                } else return false
+                return frames > 0 && durationUs > 0 &&
+                    kotlin.math.abs(frames * 1_000_000.0 - durationUs * _exportFps.value) < 50_000.0
+            } catch (_: Exception) {
+                return false
+            } finally {
+                extractor.release()
+            }
+        }
+
         // ── Unified Input Indexing ────────────────────────────────────────────
         val cmd = StringBuilder("-y") // Always overwrite output — prevents silent failure on retry
+        if (mergeOp != null && mergeOp.items.size >= 3) cmd.append(" -filter_complex_threads 2")
         var inputIndex = 0
 
         /** Resolve a URI to a real filesystem path FFmpeg can read.
@@ -1144,8 +1182,14 @@ class VideoEditingViewModel : ViewModel() {
                     val hExpr = curve { it.h*ch }
                     val xExpr = curve { it.x*cw + mainWidth*(crop?.xFraction ?: 0f) }
                     val yExpr = curve { it.y*ch + mainHeight*(crop?.yFraction ?: 0f) }
-                    filterParts.add("[$i:v]$preFilters,split[base$i][motion$i]")
-                    filterParts.add("[base$i]scale=$mainWidth:$mainHeight,drawbox=c=black:t=fill[blank$i]")
+                    if (span > 0.0) {
+                        // Generate the matte directly instead of scaling and blacking out a second video.
+                        filterParts.add("[$i:v]$preFilters[motion$i]")
+                        filterParts.add("color=c=black:s=${mainWidth}x${mainHeight}:r=30:d=$span[blank$i]")
+                    } else {
+                        filterParts.add("[$i:v]$preFilters,split[base$i][motion$i]")
+                        filterParts.add("[base$i]scale=$mainWidth:$mainHeight,drawbox=c=black:t=fill[blank$i]")
+                    }
                     filterParts.add("[motion$i]scale=w='max(2,2*round(($wExpr)/2))':h='max(2,2*round(($hExpr)/2))':eval=frame[scaled$i]")
                     filterParts.add("[blank$i][scaled$i]overlay=x='$xExpr':y='$yExpr':shortest=1,setsar=1[pre$i]")
                 }
@@ -1176,7 +1220,12 @@ class VideoEditingViewModel : ViewModel() {
                     val padColor = if (color.startsWith("#")) color else "black"
                     // Create a solid color background of mainWidth x mainHeight
                     filterParts.add("color=c=$padColor:s=${mainWidth}x${mainHeight}:r=30[bg$i]")
-                    filterParts.add("[pre$i]scale=$mainWidth:$mainHeight:force_original_aspect_ratio=decrease[fg$i]")
+                    if (keys.size >= 2) {
+                        // Motion overlay already produces exactly the canvas dimensions.
+                        filterParts.add("[pre$i]null[fg$i]")
+                    } else {
+                        filterParts.add("[pre$i]scale=$mainWidth:$mainHeight:force_original_aspect_ratio=decrease[fg$i]")
+                    }
                     filterParts.add("[bg$i][fg$i]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1,$finishClip,format=yuv420p[norm$i]")
                 }
 
@@ -1474,7 +1523,7 @@ class VideoEditingViewModel : ViewModel() {
                 }
                 val defaultEncoder = context?.getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
                     ?.getString("default_encoder", "hardware") ?: "hardware"
-                val videoCodec = if (defaultEncoder == "software") "-c:v libx264 -pix_fmt yuv420p" else "-c:v h264_mediacodec -pix_fmt yuv420p -b:v $bitrate"
+                val videoCodec = if (defaultEncoder == "software") "-c:v libx264 -preset veryfast -pix_fmt yuv420p" else "-c:v h264_mediacodec -pix_fmt yuv420p -b:v $bitrate"
                 cmd.append(" $videoCodec -r ${_exportFps.value}")
                 
                 if (!audioMuted) {
@@ -1754,9 +1803,11 @@ class VideoEditingViewModel : ViewModel() {
             }
             val defaultEncoder = context?.getSharedPreferences("thecut_prefs", Context.MODE_PRIVATE)
                 ?.getString("default_encoder", "hardware") ?: "hardware"
-            val videoCodec = if (defaultEncoder == "software") "-c:v libx264 -pix_fmt yuv420p" else "-c:v h264_mediacodec -pix_fmt yuv420p -b:v $bitrate"
+            val videoCodec = if (defaultEncoder == "software") "-c:v libx264 -preset veryfast -pix_fmt yuv420p" else "-c:v h264_mediacodec -pix_fmt yuv420p -b:v $bitrate"
             // If there are no video filters, we still need to apply the scale and fps output params
-            if (!hasVideoFilters) {
+            if (!hasVideoFilters && outputDuration == null && defaultEncoder != "software" && canCopyVideo()) {
+                cmd.append(" -c:v copy")
+            } else if (!hasVideoFilters) {
                 cmd.append(" $videoCodec -vf scale=-2:${_exportResolution.value} -r ${_exportFps.value}")
             } else {
                 cmd.append(" $videoCodec")

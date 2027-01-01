@@ -79,7 +79,7 @@ class ExportService : Service() {
                     totalDurationSecs = durationSecs,
                     onProgress = { progress ->
                         val percent = progress.coerceIn(0,99)
-                        if (percent > lastPercent) {
+                        if (percent != lastPercent) {
                             lastPercent = percent
                             updateNotification(percent, "Exportando…")
                             broadcastProgress(percent)
@@ -159,7 +159,7 @@ class ExportService : Service() {
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentTitle(title)
-            .setContentText(if (progress > 0) "$progress%" else "Iniciando…")
+            .setContentText(if (progress > 0) "$progress% · ${ffmpegEngine.exportMetrics}" else "Iniciando…")
             .setSmallIcon(R.drawable.ic_save_24)
             .setProgress(100, progress, progress == 0)
             .setContentIntent(pendingIntent)

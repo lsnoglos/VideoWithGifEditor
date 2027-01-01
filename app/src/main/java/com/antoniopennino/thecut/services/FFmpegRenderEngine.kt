@@ -242,6 +242,9 @@ class FFmpegRenderEngine(private val context: Context) {
     // ── Full-quality operations ───────────────────────────────────────────────
 
     /** Export the final video using the consolidated command from the ViewModel. */
+    @Volatile var exportMetrics = ""
+        private set
+
     suspend fun exportFinal(
         ffmpegCommand: String,
         totalDurationSecs: Double? = null,
@@ -250,7 +253,15 @@ class FFmpegRenderEngine(private val context: Context) {
     ): RenderResult {
         return withContext(Dispatchers.IO) {
             try {
-                Log.d(TAG, "Executing FFmpeg command: $ffmpegCommand")
+                val started = android.os.SystemClock.elapsedRealtime()
+                val encoder = when {
+                    ffmpegCommand.contains("-c:v copy") -> "Copia"
+                    ffmpegCommand.contains("-c:v h264_mediacodec") -> "MediaCodec"
+                    ffmpegCommand.contains("-c:v libx264") -> "CPU"
+                    else -> "Audio"
+                }
+                exportMetrics = encoder
+                Log.d(TAG, "Export encoder=$encoder retry=$isRetry")
                 
                 val session = suspendCancellableCoroutine<FFmpegSession> { cont ->
                     val asyncSession = FFmpegKit.executeAsync(ffmpegCommand, { completeSession ->
@@ -272,7 +283,16 @@ class FFmpegRenderEngine(private val context: Context) {
                             val timeMs = statistics.time
                             if (timeMs > 0) {
                                 val timeSecs = timeMs.toDouble() / 1000.0
-                                val progress = (timeSecs / totalDurationSecs * 100).toInt()
+                                val elapsed = (android.os.SystemClock.elapsedRealtime() - started) / 1000.0
+                            if (elapsed >= 1.0) {
+                                val speed = timeSecs / elapsed
+                                val eta = ((totalDurationSecs - timeSecs) / speed).toLong().coerceAtLeast(0L)
+                                val fps = if (encoder == "Audio" || encoder == "Copia") ""
+                                    else " · ${(statistics.videoFrameNumber / elapsed).toInt()} fps"
+                                exportMetrics = java.lang.String.format(java.util.Locale.US,
+                                    "%s%s · %.2f× · ~%d:%02d", encoder, fps, speed, eta / 60, eta % 60)
+                            }
+                            val progress = (timeSecs / totalDurationSecs * 100).toInt()
                                 onProgress?.invoke(progress.coerceIn(0, 100))
                             }
                         }
@@ -305,11 +325,11 @@ class FFmpegRenderEngine(private val context: Context) {
 
                     if (!isRetry && ffmpegCommand.contains("h264_mediacodec")) {
                         Log.w(TAG, "Hardware encoder h264_mediacodec failed or produced no video stream. Falling back to software encoder libx264. Error:\n$diagnosticLog")
-                        val fallbackCommand = ffmpegCommand.replace("h264_mediacodec", "libx264")
+                        val fallbackCommand = ffmpegCommand.replace("-c:v h264_mediacodec", "-c:v libx264 -preset veryfast")
                         return@withContext exportFinal(fallbackCommand, totalDurationSecs, onProgress, isRetry = true)
                     } else if (!isRetry && ffmpegCommand.contains("libx264")) {
                         Log.w(TAG, "Software encoder libx264 failed. Falling back to hardware encoder h264_mediacodec. Error:\n$diagnosticLog")
-                        val fallbackCommand = ffmpegCommand.replace("-c:v libx264", "-c:v h264_mediacodec -b:v 8M").replace("libx264", "h264_mediacodec")
+                        val fallbackCommand = ffmpegCommand.replace("-preset veryfast ", "").replace("-c:v libx264", "-c:v h264_mediacodec -b:v 8M").replace("libx264", "h264_mediacodec")
                         return@withContext exportFinal(fallbackCommand, totalDurationSecs, onProgress, isRetry = true)
                     }
 
