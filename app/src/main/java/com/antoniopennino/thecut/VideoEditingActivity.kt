@@ -2250,9 +2250,12 @@ class VideoEditingActivity : AppCompatActivity() {
                     selectedVideoIndex?.let { openClipFrame(it) }
                 }
                 toolbar.findViewById<ImageButton>(R.id.btnVideoAdjust)?.setBounceClickListener {
+                    selectedVideoIndex?.let { openLocalStudio(it, false) }
+                }
+                toolbar.findViewById<ImageButton>(R.id.btnVideoMoreTools)?.setBounceClickListener {
                     selectedVideoIndex?.let { index ->
                         MaterialAlertDialogBuilder(this@VideoEditingActivity)
-                    .setTitle("Ajustar toma")
+                    .setTitle("Más herramientas")
                     .setItems(arrayOf("Ajustes básicos", "Luz y color · Noche, Ambiente, Glamour", "Estabilizar y enderezar","Personas · texto, fondo y seguimiento","Fundidos de inicio y final")) { _, option ->
                         when (option) {
                             0 -> clipEffectsDelegate.showAdjust(index)
@@ -6032,6 +6035,34 @@ class VideoEditingActivity : AppCompatActivity() {
             return result
         }
         val suffix = if (photo) ".png" else ".mp4"
+        fun commit(filters: String) {
+            sample?.cancel()
+            lifecycleScope.launch {
+                val dir = File(filesDir,"nglv_media").apply { mkdirs() }
+                val output = File(dir,"studio_${java.util.UUID.randomUUID()}$suffix")
+                showLoading(if (motion) "Ajustando movimiento…" else "Aplicando luz y color…")
+                val result = try {
+                    processClip(output.absolutePath) { progress ->
+                        render(filters,output,false,progress)
+                    }
+                } finally { hideLoading() }
+                if (result !is FFmpegRenderEngine.RenderResult.Success || getSequenceItems().getOrNull(index) != item) {
+                    output.delete()
+                    Toast.makeText(host,"No se pudo aplicar. El original se conserva.",Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                installStudioClip(index,item,Uri.fromFile(output),photo)
+            }
+        }
+
+
+        if (!motion) {
+            val point = (getGlobalPosition() - items.take(index).sumOf { it.trimmedDurationMs })
+                .coerceIn(0L, duration-1)
+            ColorPanel(host,photo,offset+local,minOf(3000L,duration),point-local,
+                { getFilePathFromUri(item.proxyUri ?: item.uri) },::commit).show()
+            return
+        }
         LocalStudio.show(this,photo,motion,preview = { filters, done ->
             sample = lifecycleScope.launch {
                 val file = File.createTempFile("sample_",suffix,cacheDir)
@@ -6054,25 +6085,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     shown = true
                 } finally { if (!shown) file.delete() }
             }
-        }, close = { sample?.cancel() }, apply = { filters ->
-            sample?.cancel()
-            lifecycleScope.launch {
-                val dir = File(filesDir,"nglv_media").apply { mkdirs() }
-                val output = File(dir,"studio_${java.util.UUID.randomUUID()}$suffix")
-                showLoading(if (motion) "Ajustando movimiento…" else "Aplicando luz y color…")
-                val result = try {
-                    processClip(output.absolutePath) { progress ->
-                        render(filters,output,false,progress)
-                    }
-                } finally { hideLoading() }
-                if (result !is FFmpegRenderEngine.RenderResult.Success || getSequenceItems().getOrNull(index) != item) {
-                    output.delete()
-                    Toast.makeText(host,"No se pudo aplicar. El original se conserva.",Toast.LENGTH_LONG).show()
-                    return@launch
-                }
-                installStudioClip(index,item,Uri.fromFile(output),photo)
-            }
-        })
+        }, close = { sample?.cancel() }, apply = ::commit)
     }
 
     private fun installStudioClip(index: Int, item: EditOperation.MergeItem, uri: Uri, photo: Boolean) {

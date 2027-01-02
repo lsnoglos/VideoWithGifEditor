@@ -41,31 +41,9 @@ internal object LocalStudio {
             panel.addView(label)
             panel.addView(bar)
         }
-        if (motion) {
-            if (!photo) slider("Estabilidad", 0, 3, 2)
-            slider("Enderezar", -150, 150)
-            slider("Recorte", 0, 20, if (photo) 0 else 8)
-        } else {
-            val presets = LinearLayout(host)
-            panel.addView(HorizontalScrollView(host).apply { addView(presets) })
-            fun preset(name: String, vararg values: Pair<String, Int>) {
-                presets.addView(Button(host).apply {
-                    text = name
-                    setOnClickListener {
-                        val settings = values.toMap()
-                        sliders.forEach { (key, bar) -> bar.progress = (settings[key] ?: 0) - lows.getValue(key) }
-                    }
-                })
-            }
-            preset("Noche", "Sombras" to 70, "Ambiente" to 45, "Exposición" to 35, "Ruido" to 55)
-            preset("Contraluz", "Ambiente" to 80, "Sombras" to 30, "Altas luces" to -45)
-            preset("Sol", "Exposición" to -25, "Altas luces" to -65, "Ambiente" to 30)
-            preset("Sueño", "Glamour" to 60, "Calidez" to 12, "Ambiente" to 20)
-            preset("Restablecer")
-            slider("Ambiente", 0)
-            for (label in listOf("Exposición","Sombras","Altas luces","Brillo","Contraste","Saturación","Calidez","Matiz")) slider(label)
-            for (label in listOf("Ruido","Nitidez","Glamour")) slider(label, 0)
-        }
+        if (!photo) slider("Estabilidad", 0, 3, 2)
+        slider("Enderezar", -150, 150)
+        slider("Recorte", 0, 20, if (photo) 0 else 8)
         fun filters() = build(sliders.mapValues { (k, bar) -> bar.progress + lows.getValue(k) })
         panel.addView(TextView(host).apply {
             text = if (photo) "Se creará una copia de la imagen."
