@@ -589,7 +589,7 @@ class VideoEditingViewModel : ViewModel() {
                     for (cue in op.cues) {
                         val lines = getWrappedSubtitleLines(cue.text, op.fontSize, effectiveDensity)
                         val totalBlockHeight = lines.size * lineSpacing
-                        val enablePart = buildEnableExpr(cue.startTimeMs, cue.endTimeMs)
+                        val enablePart = ":enable='gte(t,${cue.startTimeMs/1000.0})*lt(t,${cue.endTimeMs/1000.0})'"
                         
                         val fontToUse = op.fontPath ?: fontFilePath
                         val fontPart = if (!fontToUse.isNullOrBlank()) {
@@ -637,7 +637,7 @@ class VideoEditingViewModel : ViewModel() {
                                 } else "0x00000080"
                                 ":box=1:boxcolor='$boxColorStr':boxborderw=$boxBorderW"
                             } else ""
-                            val filterExpr = "drawtext=${fontPart}text='$escapedLine':fontcolor='$fontColorStr':fontsize=${scaledFontSize}:${posPart}${boxPart}$enablePart"
+                            val filterExpr = "drawtext=${fontPart}expansion=none:text='$escapedLine':fontcolor='$fontColorStr':fontsize=${scaledFontSize}:${posPart}${boxPart}$enablePart"
                             
                             val nextLabel = "[v$stageIndex]"
                             stages.add("$currentLabel$filterExpr$nextLabel")
@@ -1380,7 +1380,7 @@ class VideoEditingViewModel : ViewModel() {
             val finalVideoLabel = "[fmtv]"
             val padTail = if (tailSeconds > 0.001) "tpad=stop_mode=add:color=black:stop_duration=$tailSeconds," else ""
             filterParts.add("${tempVideoLabel}${padTail}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p[prestyle]")
-            val finished = finishVideo(filterParts, "[prestyle]", maxOf(accumulatedDuration,latestAudioEndSec))
+            val finished = finishVideo(filterParts, "[prestyle]", accumulatedDuration)
             filterParts.add("${finished}format=yuv420p$finalVideoLabel")
 
             if (audioMuted) {
@@ -1749,7 +1749,7 @@ class VideoEditingViewModel : ViewModel() {
             if (hasVideoFilters) {
                 val fmtLabel = "[fmtv]"
                 filterComplexParts.add("${finalVideoLabel}scale=-2:${_exportResolution.value},fps=${_exportFps.value},format=yuv420p${fmtLabel}")
-                val finished = finishVideo(filterComplexParts, fmtLabel, maxOf(videoDurationSec,latestAudioEndSec))
+                val finished = finishVideo(filterComplexParts, fmtLabel, videoDurationSec)
                     filterComplexParts.add("${finished}format=yuv420p[finished]")
                     mappedVideoLabel = "[finished]"
             }

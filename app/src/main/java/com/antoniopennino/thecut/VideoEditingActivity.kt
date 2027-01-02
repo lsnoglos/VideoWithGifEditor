@@ -666,10 +666,170 @@ class VideoEditingActivity : AppCompatActivity() {
         return !silent
     }
 
+    private val localModels by lazy { LocalModels(this) }
+    private var dialogueText = ""
+    private val dialogueSave = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { checkNotNull(contentResolver.openOutputStream(uri)).bufferedWriter().use { it.write(dialogueText) } }.isSuccess
+            }
+            Toast.makeText(this@VideoEditingActivity,if(saved) "Diálogo guardado" else "Error al guardar",Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun dialogueExport() {
+        val cues = viewModel.project.value?.operations?.filterIsInstance<EditOperation.AddSubtitles>()?.firstOrNull()?.cues
+        if (cues.isNullOrEmpty()) return
+        val edit = android.widget.EditText(this).apply {
+            setText(LocalCaptions.script(cues,getTotalSequenceDuration()))
+            maxLines=12
+        }
+        MaterialAlertDialogBuilder(this).setTitle("Diálogo · Podés añadir nombres")
+            .setView(edit).setNegativeButton("Cancelar",null)
+            .setPositiveButton("Exportar TXT") { _,_ ->
+                dialogueText = edit.text.toString()
+                dialogueSave.launch("Dialogo_GIF.txt")
+            }.show()
+    }
+
+    private fun automaticDialogue() {
+        if (::player.isInitialized) player.pause()
+        if (!localModels.speech.exists() && !localModels.bundled()) { localModels.menu(); return }
+        val project = viewModel.project.value ?: return
+        val choices = mutableListOf<Pair<String,List<LocalCaptions.Track>>>()
+        var time = 0L
+        val movie = getSequenceItems().mapNotNull { clip ->
+            val at = time
+            time += clip.trimmedDurationMs
+            if (clip.isImage || clip.trimmedDurationMs<=0) null
+            else LocalCaptions.Track(clip.proxyUri ?: clip.uri,if (clip.proxyUri!=null) clip.proxyOffsetMs else clip.trimStartMs,clip.trimmedDurationMs,at)
+        }
+        if (movie.isNotEmpty()) choices.add("Audio de los videos" to movie)
+        val tracks = project.operations.filterIsInstance<EditOperation.AddBackgroundAudio>().mapNotNull { op ->
+            val at = op.startTimeMs ?: 0L
+            val len = (op.endTimeMs ?: (at+op.originalDurationMs-op.internalStartMs))-at
+            if (len>0L) LocalCaptions.Track(op.audioUri,op.internalStartMs,len,at) else null
+        }.sortedBy { it.start }
+        if (tracks.size>1 && tracks.zipWithNext().all { it.first.start+it.first.length <= it.second.start })
+            choices.add("Todas las pistas consecutivas" to tracks)
+        tracks.forEachIndexed { i,t -> choices.add("Audio ${i+1} · ${t.start/1000.0} s · ${t.uri.lastPathSegment}" to listOf(t)) }
+        if (choices.isEmpty()) { Toast.makeText(this,"Agregá audio primero",Toast.LENGTH_SHORT).show(); return }
+        val host = this
+        MaterialAlertDialogBuilder(this).setTitle("Transcribir en español")
+            .setItems(choices.map { it.first }.toTypedArray()) { _,which ->
+                val sources = choices[which].second
+                MaterialAlertDialogBuilder(host).setTitle("Estilo · sustituye los subtítulos actuales")
+                    .setItems(LocalCaptions.names) { _,styleIndex ->
+                        lifecycleScope.launch {
+                            val work = coroutineContext[Job]
+                            val progress = android.app.ProgressDialog(host).apply {
+                                setTitle("Transcribiendo en el dispositivo")
+                                setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+                                setOnCancelListener { work?.cancel() }
+                                show()
+                            }
+                            try {
+                                val cues = LocalCaptions.run(localModels,sources,styleIndex,{ getFilePathFromUri(it) }) { value ->
+                                    runOnUiThread { progress.progress=value.coerceAtMost(99) }
+                                }
+                                if (cues.isEmpty()) { Toast.makeText(host,"No se encontró voz",Toast.LENGTH_LONG).show(); return@launch }
+                                val op = EditOperation.AddSubtitles(subtitlesUri=sources.first().uri,
+                                    srtContent=SubtitleParser.generateSrt(cues), fileName=LocalCaptions.names[styleIndex],
+                                    cues=cues,color=LocalCaptions.colors[styleIndex],backgroundColor="#C0000000",fontSize=if(styleIndex in 1..3) 36 else 23)
+                                viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Transcribir") { ops ->
+                                    ops.filterNot { it is EditOperation.AddSubtitles } + op
+                                })
+                                enterSubtitlesEditingMode()
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (e: Throwable) { Toast.makeText(host,"Error de transcripción. Revisá el modelo y el audio.",Toast.LENGTH_LONG).show() }
+                            finally { progress.dismiss() }
+                        }
+                    }.show()
+            }.show()
+    }
+
+    private fun narrate() {
+        val at = getGlobalPosition()
+        val input = android.widget.EditText(this).apply {
+            hint="Escribí la narración en español"
+            filters=arrayOf(android.text.InputFilter.LengthFilter(android.speech.tts.TextToSpeech.getMaxSpeechInputLength()))
+        }
+        val host=this
+        MaterialAlertDialogBuilder(this).setTitle("Narrar desde ${at/1000.0} s").setView(input)
+            .setNegativeButton("Cancelar",null).setPositiveButton("Crear pista") { _,_ ->
+                val words=input.text.toString().trim()
+                if (words.isNotEmpty()) lifecycleScope.launch {
+                    val file=File(File(filesDir,"nglv_media").apply { mkdirs() },"narracion_${java.util.UUID.randomUUID()}.wav")
+                    showLoading("Creando narración…")
+                    try {
+                        OfflineVoice.speak(host,words,file)
+                        val reader=MediaMetadataRetriever()
+                        val ms=try {
+                            reader.setDataSource(file.path)
+                            reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                        } finally { reader.release() }
+                        check(ms>0L)
+                        viewModel.addOperation(EditOperation.AddBackgroundAudio(audioUri=Uri.fromFile(file),startTimeMs=at,
+                            endTimeMs=at+ms,internalEndMs=ms,originalDurationMs=ms))
+                    } catch(e: Exception) {
+                        file.delete()
+                        if (e !is kotlinx.coroutines.CancellationException)
+                            Toast.makeText(host,"Comprobá que Android tenga una voz en español instalada sin conexión",Toast.LENGTH_LONG).show()
+                    } finally { hideLoading() }
+                }
+            }.show()
+    }
+
+    private fun separateStereo(op: EditOperation.AddBackgroundAudio) {
+        val host=this
+        MaterialAlertDialogBuilder(this).setTitle("Separar voz y música · estéreo")
+            .setMessage("Crea dos pistas editables con el diálogo estimado y el resto de la mezcla. Funciona mejor con voz centrada. Los instrumentos del centro también se oirán en la pista de voz. Usa el fragmento guardado.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Separar") { _,_ ->
+                lifecycleScope.launch {
+                    val path=getFilePathFromUri(op.audioUri) ?: return@launch
+                    val length=(op.endTimeMs ?: getTotalSequenceDuration())-(op.startTimeMs ?: 0L)
+                    val dir=File(filesDir,"nglv_media").apply { mkdirs() }
+                    val id=java.util.UUID.randomUUID()
+                    val voice=File(dir,"voz_$id.m4a")
+                    val side=File(dir,"fondo_$id.m4a")
+                    var applied=false
+                    showLoading("Separando diálogo y fondo…")
+                    try {
+                        val channels=withContext(Dispatchers.IO) {
+                            val ex=android.media.MediaExtractor()
+                            try {
+                                ex.setDataSource(path)
+                                (0 until ex.trackCount).map { ex.getTrackFormat(it) }
+                                    .firstOrNull { it.getString("mime")?.startsWith("audio/")==true }?.getInteger("channel-count")
+                            } finally { ex.release() }
+                        }
+                        require(channels==2)
+                        val graph="[0:a]dialoguenhance=original=0.35:enhance=1:voice=5,asplit[c][s];[c]pan=stereo|c0=c2|c1=c2[v];[s]pan=stereo|c0=c0-c2|c1=c1-c2[m]"
+                        val cmd="-y -ss ${op.internalStartMs/1000.0} -t ${length/1000.0} -i \"$path\" -filter_complex \"$graph\" -map [v] -c:a aac -b:a 192k \"$voice\" -map [m] -c:a aac -b:a 192k \"$side\""
+                        val result=processClip(voice.path) { p -> ffmpegEngine.exportFinal(cmd,length/1000.0,p) }
+                        check(result is FFmpegRenderEngine.RenderResult.Success && voice.length()>0 && side.length()>0)
+                        fun stem(file: File) = op.copy(audioUri=Uri.fromFile(file),internalStartMs=0L,internalEndMs=length,
+                            originalDurationMs=length,beats=emptyList())
+                        viewModel.executeCommand(com.antoniopennino.thecut.commands.MutateListCommand("Separar estéreo") { ops ->
+                            ops.flatMap { if(it==op) listOf(stem(voice),stem(side).copy(id=id.toString(),removeOriginalAudio=false)) else listOf(it) }
+                        })
+                        applied=true
+                    } catch(e: Exception) {
+                        if (e !is kotlinx.coroutines.CancellationException) Toast.makeText(host,"Se necesita audio estéreo compatible",Toast.LENGTH_LONG).show()
+                    } finally {
+                        if (!applied) { voice.delete(); side.delete() }
+                        hideLoading()
+                    }
+                }
+            }.show()
+    }
+
     private fun projectMenu() {
         if (::player.isInitialized) player.pause()
         MaterialAlertDialogBuilder(this).setTitle("Proyecto")
-            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…","Copia portátil con medios…","Diagnóstico de rendimiento")) { _, choice ->
+            .setItems(arrayOf("Cerrar proyecto","Abrir proyecto","Guardar","Guardar como…","Exportar…","Copia portátil con medios…","Diagnóstico de rendimiento","Modelos de IA local","Fundidos de video","Transcribir audio")) { _, choice ->
                 when (choice) {
                     0 -> showQuitConfirmationDialog()
                     1 -> {
@@ -685,6 +845,9 @@ class VideoEditingActivity : AppCompatActivity() {
                     4 -> showQualitySettingsDialog()
                     5 -> backupLauncher.launch("Noel_${System.currentTimeMillis()}_portatil.nglv")
                     6 -> diagnosticMenu()
+                7 -> localModels.menu()
+                8 -> showFinishSettings()
+                9 -> automaticDialogue()
                 }
             }.show()
     }
@@ -2090,11 +2253,13 @@ class VideoEditingActivity : AppCompatActivity() {
                     selectedVideoIndex?.let { index ->
                         MaterialAlertDialogBuilder(this@VideoEditingActivity)
                     .setTitle("Ajustar toma")
-                    .setItems(arrayOf("Ajustes básicos", "Luz y color · Noche, Ambiente, Glamour", "Estabilizar y enderezar")) { _, option ->
+                    .setItems(arrayOf("Ajustes básicos", "Luz y color · Noche, Ambiente, Glamour", "Estabilizar y enderezar","Personas · texto, fondo y seguimiento","Fundidos de inicio y final")) { _, option ->
                         when (option) {
                             0 -> clipEffectsDelegate.showAdjust(index)
                             1 -> openLocalStudio(index, false)
                             2 -> openLocalStudio(index, true)
+                            3 -> peopleEditor(index)
+                            4 -> showFinishSettings()
                         }
                     }.show()
                     }
@@ -2602,7 +2767,7 @@ class VideoEditingActivity : AppCompatActivity() {
                     exitSubtitlesEditingMode()
                 }
                 toolbar.findViewById<Button>(R.id.btnAutoGenerateSubtitles)?.setBounceClickListener {
-                    generateAutoSubtitles()
+                    automaticDialogue()
                 }
                 toolbar.findViewById<Button>(R.id.btnUploadSrt)?.setBounceClickListener {
                     pickSrtFile()
@@ -2759,7 +2924,16 @@ class VideoEditingActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnSubtitles).setBounceClickListener {
             setActiveToolButton(R.id.btnSubtitles)
-            subtitlesAction()
+            MaterialAlertDialogBuilder(this).setTitle("Subtítulos")
+                .setItems(arrayOf("Transcribir con IA local","Editar o importar SRT","Exportar diálogo con pausas","Exportar SRT","Modelos de IA local")) { _,i ->
+                    when(i) {
+                        0 -> automaticDialogue()
+                        1 -> subtitlesAction()
+                        2 -> dialogueExport()
+                        3 -> exportSubtitlesAsSrt()
+                        4 -> localModels.menu()
+                    }
+                }.show()
         }
 
         findViewById<ImageButton>(R.id.btnCutSilences)?.setBounceClickListener {
@@ -2769,7 +2943,11 @@ class VideoEditingActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnVoiceOver)?.setBounceClickListener {
             setActiveToolButton(R.id.btnVoiceOver)
-            voiceOverAction()
+            if (::player.isInitialized) player.pause()
+            MaterialAlertDialogBuilder(this).setTitle("Voz")
+                .setItems(arrayOf("Grabar micrófono","Narrar texto sin conexión")) { _,i ->
+                    if (i==0) voiceOverAction() else narrate()
+                }.show()
         }
 
         findViewById<ImageButton>(R.id.btnCanvasBackground)?.setBounceClickListener {
@@ -3196,14 +3374,15 @@ class VideoEditingActivity : AppCompatActivity() {
             panel.addView(bar)
             return bar
         }
+        label("Fundido de video · 0 desactiva el efecto").setTypeface(null,android.graphics.Typeface.BOLD)
+        val start = slider("Entrada desde negro",0,100,initial.fadeIn," s")
+        val end = slider("Salida a negro",0,100,initial.fadeOut," s")
+
         val x = slider("Horizontal",0,100,initial.x)
         val y = slider("Vertical",0,100,initial.y)
         val size = slider("Tamaño",5,60,initial.size)
         val opacity = slider("Opacidad",0,100,initial.opacity)
         val period = slider("Intervalo",1,60,initial.period," s")
-        label("Fundido de video · 0 desactiva el efecto").setTypeface(null,android.graphics.Typeface.BOLD)
-        val start = slider("Entrada desde negro",0,100,initial.fadeIn," s")
-        val end = slider("Salida a negro",0,100,initial.fadeOut," s")
         fun settings() = initial.copy(enabled=enabled.isChecked,mode=mode.selectedItemPosition,
             x=x.progress,y=y.progress,size=size.progress,opacity=opacity.progress,
             period=period.progress,fadeIn=start.progress,fadeOut=end.progress)
@@ -3256,7 +3435,7 @@ class VideoEditingActivity : AppCompatActivity() {
         }
         canvasContainer.addView(styleOverlay, FrameLayout.LayoutParams(-1,-1))
         val branding = TextView(this).apply {
-            text = "◈  Marca"
+            text = "Marca · Fundidos"
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             textSize = 13f
@@ -3264,7 +3443,7 @@ class VideoEditingActivity : AppCompatActivity() {
             setBackgroundResource(R.drawable.rounded_time_bg)
             setOnClickListener { showFinishSettings() }
         }
-        parent.addView(branding, FrameLayout.LayoutParams(87.dpToPx(),40.dpToPx(),
+        parent.addView(branding, FrameLayout.LayoutParams(132.dpToPx(),40.dpToPx(),
             Gravity.TOP or Gravity.END).apply { setMargins(0,10.dpToPx(),10.dpToPx(),0) })
         frameDiamond = diamond
         showDiamond(false)
@@ -4474,8 +4653,15 @@ class VideoEditingActivity : AppCompatActivity() {
             return bar
         }
         val volume = addSlider("Volumen", 300, (original.volume * 100).toInt()) { "$it%" }
-        val (inField,outField) = timePair("Fade in (s)","Fade out (s)",
+        parent.addView(TextView(this).apply { text="Fundidos de este fragmento · segundos"; setTypeface(null,android.graphics.Typeface.BOLD) })
+        val (inField,outField) = timePair("Entrada · Fade in","Salida · Fade out",
             (original.fadeInDurationMs/1000.0).toString(),(original.fadeOutDurationMs/1000.0).toString())
+        val quickFades=LinearLayout(this)
+        for (value in listOf("0","0.5","1","2","3")) quickFades.addView(Button(this).apply {
+            text="$value s"
+            setOnClickListener { inField.setText(value); outField.setText(value) }
+        },LinearLayout.LayoutParams(0,-2,1f))
+        parent.addView(quickFades)
         val bass = addSlider("Bajos", 24, (original.bassDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
         val mid = addSlider("Medios", 24, (original.midDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
         val treble = addSlider("Agudos", 24, (original.trebleDb ?: 0f).toInt() + 12) { "${it - 12} dB" }
@@ -4483,6 +4669,15 @@ class VideoEditingActivity : AppCompatActivity() {
         val denoise = android.widget.CheckBox(this).apply { text = "Reducir ruido"; isChecked = original.reduceNoise == true }
         parent.addView(normalize)
         parent.addView(denoise)
+        parent.addView(Button(this).apply {
+            text="Mejorar voz · limpieza y presencia"
+            setOnClickListener {
+                denoise.isChecked=true; normalize.isChecked=true
+                bass.progress=9; mid.progress=15; treble.progress=14
+            }
+        })
+        val stems=Button(this).apply { text="Separar voz y música · estéreo" }
+        parent.addView(stems)
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val listen = android.widget.Button(this).apply { text = "Escuchar muestra" }
         val split = android.widget.Button(this).apply { text = "Marcar corte" }
@@ -4577,6 +4772,7 @@ class VideoEditingActivity : AppCompatActivity() {
         val dialog = MaterialAlertDialogBuilder(this).setTitle("Editor de audio")
             .setView(scroll).setNegativeButton("Cancelar", null)
             .setPositiveButton("Aplicar", null).create()
+        stems.setOnClickListener { dialog.dismiss(); separateStereo(original) }
         listen.setOnClickListener {
             val (fadeIn,fadeOut) = fades() ?: return@setOnClickListener
             previewJob?.cancel()
@@ -5713,6 +5909,80 @@ class VideoEditingActivity : AppCompatActivity() {
     }
 
     private var insertionTime: Long? = null
+
+    private fun peopleEditor(index: Int) {
+        val clip=getSequenceItems().getOrNull(index) ?: return
+        if (!localModels.pose.exists()) { localModels.menu(); return }
+        if (::player.isInitialized) player.pause()
+        val photo=clip.isImage || isImageUri(clip.uri)
+        val host=this
+        lifecycleScope.launch {
+            val path=getFilePathFromUri(clip.proxyUri ?: clip.uri) ?: return@launch
+            val people=People(host.localModels,path,photo,if(clip.proxyUri!=null) clip.proxyOffsetMs else clip.trimStartMs,clip.trimmedDurationMs)
+            try {
+                showLoading("Buscando personas en el primer fotograma…")
+                val (image,count)=try { withContext(Dispatchers.Default) { people.open() } } finally { hideLoading() }
+                if(count==0) { Toast.makeText(host,"No se detectó un cuerpo. Probá recortar hasta que sea visible.",Toast.LENGTH_LONG).show(); return@launch }
+                val selected=kotlinx.coroutines.CompletableDeferred<Int>()
+                val options=if(photo) listOf("Texto detrás","Recortar persona · PNG") else listOf("Texto detrás","Fondo verde para croma","Seguir con zoom · sustituye rombos")
+                val panel=LinearLayout(host).apply { orientation=LinearLayout.VERTICAL }
+                panel.addView(ImageView(host).apply { setImageBitmap(image); adjustViewBounds=true; maxHeight=220.dpToPx() })
+                val target=android.widget.Spinner(host).apply {
+                    adapter=android.widget.ArrayAdapter(host,android.R.layout.simple_spinner_dropdown_item,(1..count).map { "Persona $it" })
+                }
+                val action=android.widget.Spinner(host).apply {
+                    adapter=android.widget.ArrayAdapter(host,android.R.layout.simple_spinner_dropdown_item,options)
+                }
+                val title=android.widget.EditText(host).apply { hint="Título para poner detrás"; setSingleLine(true) }
+                panel.addView(target); panel.addView(action); panel.addView(title)
+                val dialog=MaterialAlertDialogBuilder(host).setTitle("Personas · experimental")
+                    .setView(android.widget.ScrollView(host).apply { addView(panel) })
+                    .setPositiveButton("Aplicar") { _,_ -> selected.complete(action.selectedItemPosition) }
+                    .setNegativeButton("Cancelar",null).setOnDismissListener { selected.complete(-1) }.show()
+                val mode=try { selected.await() } finally { dialog.dismiss() }
+                if (mode<0) return@launch
+                val caption=if(mode==0) title.text.toString().trim() else null
+                if (caption=="") { Toast.makeText(host,"Escribí el título",Toast.LENGTH_SHORT).show(); return@launch }
+                val who=target.selectedItemPosition
+                if (mode==2) {
+                    val job=coroutineContext[Job]
+                    val popup=android.app.ProgressDialog(host).apply {
+                        setTitle("Generando rombos"); setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+                        setOnCancelListener { job?.cancel() }; show()
+                    }
+                    try {
+                        val track=withContext(Dispatchers.Default) {
+                            people.follow(who,null) { p -> runOnUiThread { popup.progress=p } }
+                        }
+                        val keys=track.points.orEmpty().map { it.copy(ms=clip.frameTime(it.ms)) }
+                        if (getSequenceItems().getOrNull(index)==clip) viewModel.setClipFrame(index,track.copy(points=keys))
+                    } finally { popup.dismiss() }
+                } else {
+                    val id=java.util.UUID.randomUUID()
+                    val mask=File(cacheDir,"person_$id.raw")
+                    val png=File(cacheDir,"title_$id.png")
+                    val dir=File(filesDir,"nglv_media").apply { mkdirs() }
+                    val output=File(dir,"person_$id."+if(photo) "png" else "mp4")
+                    showLoading("Procesando persona ${who+1}…")
+                    try {
+                        val result=processClip(output.path) { progress ->
+                            val cmd=withContext(Dispatchers.Default) {
+                                people.follow(who,mask) { progress(it*70/100) }
+                                people.command(mask,output,caption,png)
+                            }
+                            ffmpegEngine.exportFinal(cmd,clip.trimmedDurationMs/1000.0,{ progress(70+it*30/100) },isRetry=true)
+                        }
+                        check(result is FFmpegRenderEngine.RenderResult.Success && output.length()>0 && getSequenceItems().getOrNull(index)==clip)
+                        installStudioClip(index,clip,Uri.fromFile(output),photo)
+                    } finally { mask.delete(); png.delete(); hideLoading() }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch(e: Throwable) {
+                Log.e(TAG,"People",e)
+                Toast.makeText(host,"No se pudo procesar a la persona. Revisá el modelo, el clip y el espacio disponible.",Toast.LENGTH_LONG).show()
+            } finally { runCatching { people.close() } }
+        }
+    }
 
     private fun openLocalStudio(index: Int, motion: Boolean) {
         val items = getSequenceItems()
@@ -6869,7 +7139,7 @@ class VideoEditingActivity : AppCompatActivity() {
             textOverlayView?.currentPositionMs = currentGlobalPos
             imageOverlayView?.currentPositionMs = currentGlobalPos
             styleTime = currentGlobalPos
-            styleEnd = totalDuration
+            styleEnd = getVideoSequenceDuration()
             if (style.enabled || style.fadeIn > 0 || style.fadeOut > 0) styleOverlay?.invalidate()
 
             if (isKeyframeEditingMode) {
@@ -7155,7 +7425,7 @@ class VideoEditingActivity : AppCompatActivity() {
         textOverlayView?.currentPositionMs = clampedPosition
         imageOverlayView?.currentPositionMs = clampedPosition
         styleTime = clampedPosition
-        styleEnd = getTotalSequenceDuration()
+        styleEnd = getVideoSequenceDuration()
         if (style.enabled || style.fadeIn > 0 || style.fadeOut > 0) styleOverlay?.invalidate()
 
         if (isKeyframeEditingMode) {
